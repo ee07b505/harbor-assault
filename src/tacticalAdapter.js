@@ -231,11 +231,6 @@ export function applyTacticalActions(GameClass) {
       const r = p.radius || 0.48;
       const clearZ = room.gateIn.worldZ - (TILE_SIZE * 0.5 + r + 0.08);
       if (p.z >= clearZ) {
-        if (!room.explored) {
-          room.explored = true;
-          this.drawMinimap?.();
-          this.updateHUD?.();
-        }
         return;
       }
       const safeNorthZ = room.gateIn.worldZ - (TILE_SIZE * 0.5 + r + 0.28);

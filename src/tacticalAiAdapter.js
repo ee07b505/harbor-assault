@@ -254,6 +254,7 @@ export function applyCommandosTacticalAI(GameClass) {
   const origTriggerMelee = proto.triggerMelee;
   const origExplodeAt = proto.explodeAt;
   const origDamageEnemy = proto.damageEnemy;
+  const origFireEnemyWeapon = proto.fireEnemyWeapon;
   const origKillEnemy = proto.killEnemy;
   const origUpdateProjectiles = proto.updateProjectiles;
   const origSyncVisuals = proto.syncVisuals;
@@ -531,6 +532,17 @@ export function applyCommandosTacticalAI(GameClass) {
     return res;
   };
 
+  // 7b. 硬门禁：玩家处于 0 号准备区或敌兵所在战房尚未跨门落锁时，严禁开火攻击玩家
+  if (origFireEnemyWeapon) {
+    proto.fireEnemyWeapon = function fireEnemyWeapon(e, dx, dz) {
+      if (!e || !e.alive) return;
+      if (this.activeRoomIndex === 0 || isUnvisitedCombatRoom(this, e.roomIndex)) return;
+      const r = this.layout?.rooms?.[e.roomIndex];
+      if (r && (r.isCombatRoom || r.isBossRoom) && r.state !== 'LOCKED') return;
+      return origFireEnemyWeapon.call(this, e, dx, dz);
+    };
+  }
+
   // 8. 击杀钩子：清理视野锥、切断通讯兵增援、潜行击杀留下尸体线索
   proto.killEnemy = function killEnemy(e, isCrit = false) {
     if (!e || !e.alive) return;
@@ -625,17 +637,24 @@ export function applyCommandosTacticalAI(GameClass) {
       const e = this.enemies[idx];
       if (!e.alive) continue;
 
-      if (isUnvisitedCombatRoom(this, e.roomIndex)) {
+      const curERoom = this.layout?.rooms?.[e.roomIndex];
+      const roomSealedBeforeEntry =
+        isUnvisitedCombatRoom(this, e.roomIndex) ||
+        Boolean(curERoom && (curERoom.isCombatRoom || curERoom.isBossRoom) && (this.activeRoomIndex === 0 || curERoom.state !== 'LOCKED'));
+
+      if (roomSealedBeforeEntry) {
         e.vx = 0;
         e.vz = 0;
         e.aiState = 0;
         e.aggro = 0;
         e.suspicion = 0;
+        e.windupTimer = 0;
+        e.burstLeft = 0;
         e.burnTimer = 0;
         e.stunTimer = 0;
         e.slowTimer = 0;
         e.hitFlash = 0;
-        if (e.vis?.root) e.vis.root.visible = false;
+        if (e.vis?.root && isUnvisitedCombatRoom(this, e.roomIndex)) e.vis.root.visible = false;
         if (e.visionCone?.group) e.visionCone.group.visible = false;
         continue;
       }
@@ -1227,8 +1246,13 @@ export function applyCommandosTacticalAI(GameClass) {
         if (unvisitedEnemy) {
           const prevHp = unvisitedEnemy.hp;
           const prevState = unvisitedEnemy.aiState;
+          const prevProjLen = this.projectiles?.length || 0;
           this.damageEnemy(unvisitedEnemy, 999, true, false, 0, -1, true);
+          this.fireEnemyWeapon?.(unvisitedEnemy, 0, 1);
           if (unvisitedEnemy.hp !== prevHp || !unvisitedEnemy.alive || unvisitedEnemy.aiState !== prevState) {
+            unvisitedProtectedOk = false;
+          }
+          if ((this.projectiles?.length || 0) !== prevProjLen) {
             unvisitedProtectedOk = false;
           }
           if (unvisitedEnemy.vis?.root && unvisitedEnemy.vis.root.visible !== false) {

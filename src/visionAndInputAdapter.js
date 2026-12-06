@@ -868,11 +868,6 @@ export function applyVisionAndInputFixes(GameClass) {
     if (room?.gateIn && p && room.state === 'UNVISITED') {
       const pastGateCompletely = p.z < room.gateIn.worldZ - clearDist;
       if (!pastGateCompletely) {
-        if (!room.explored) {
-          room.explored = true;
-          this.drawMinimap?.();
-          this.updateHUD?.();
-        }
         return;
       }
     }
