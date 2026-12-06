@@ -462,7 +462,7 @@ export function drawTacticalOverlays(game) {
   for (const e of game.enemies || []) {
     if (!e.alive || e.cfg.isBoss) continue;
     const room = game.layout?.rooms?.[e.roomIndex];
-    if (!room?.explored) continue;
+    if (!room?.explored || ((room.isCombatRoom || room.isBossRoom) && room.state === 'UNVISITED')) continue;
 
     // 2a. 通讯兵 1.8s 呼叫增援倒计时（醒目高危打断提示）
     if (e.isRadioOfficer && e.radioCallTimer > 0) {

@@ -1,7 +1,7 @@
 // 海港突击 · 实战体验增强适配层（零侵入解耦）
 // 1. 高爆油桶重做：1枪瞬爆 + 6.4m 大半径 272 核心爆伤 + 击退眩晕点燃（旁敌必杀/重甲重创，玩家自伤友好）
 // 2. 黑市营地 / 救援房显眼化：3D 入口发光引导箭头 + 清房精简播报 + 实时屏幕/世界指引箭头 + 摊位直显标牌
-// 3. 地面枪械与补给清晰标识：3D 彩色光柱 + 远距可辨武器名称/静音标签（近距 < 2.6m 高亮显示 [F]）+ F 换枪旧枪原位掉落保余弹
+// 3. 地面枪械与补给清晰标识：3D 彩色光柱 + 远距可辨武器名称/静音标签（近距 < 2.6m 高亮显示 [F]）
 // 4. Tab 键极简军械图鉴面板：严格遵循去啰嗦规范（无双标题、2-4 字按钮、单行列表、详情渐进披露）
 import * as THREE from '../vendor/three.module.min.js';
 import {
@@ -378,7 +378,7 @@ function drawWorldLabelsAndGuides(game) {
 
   ctx.save();
 
-  // 1. 地面武器常驻清晰标识（远距 19m 可辨品类与静音标签，走近 < 2.6m 高亮显示 [F] 拾取或替换提示）
+  // 1. 地面武器常驻清晰标识（远距 19m 可辨品类与静音标签，走近 < 2.6m 高亮显示 [F] 拾取提示）
   for (const pk of game.pickups || []) {
     if (pk.collected) continue;
     const room = game.layout.rooms[pk.roomIndex];
@@ -1136,6 +1136,11 @@ export function applyCodexAndGuides(GameClass) {
   // 4. 高爆燃油桶重做：6.4m 范围、165×1.65=272 核心必杀爆伤 + 击退眩晕点燃，且玩家自伤友好可控
   proto.explodeBarrel = function explodeBarrel(b) {
     if (!b || !b.alive) return;
+    const bRoom = this.layout?.rooms?.[b.roomIndex];
+    if (bRoom && (bRoom.isCombatRoom || bRoom.isBossRoom) && bRoom.state === 'UNVISITED') {
+      b.hp = 15;
+      return;
+    }
     b.alive = false;
     this.dynamicGroup?.remove(b.mesh);
     spawnBarrelShockRing(this, b.x, b.z, 6.4);
@@ -1151,6 +1156,8 @@ export function applyCodexAndGuides(GameClass) {
     // 对爆炸边缘侥幸存活的重甲敌兵施加明显震退、0.85s 眩晕与 5.5s 强燃烧
     for (const e of this.enemies || []) {
       if (!e.alive) continue;
+      const eRoom = this.layout?.rooms?.[e.roomIndex];
+      if (eRoom && (eRoom.isCombatRoom || eRoom.isBossRoom) && eRoom.state === 'UNVISITED') continue;
       const dx = e.x - b.x;
       const dz = e.z - b.z;
       const d = Math.hypot(dx, dz);

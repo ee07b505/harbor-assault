@@ -517,6 +517,7 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
         const bx = randInt(rng, r.x0 + 2, r.x0 + r.w - 3);
         const by = randInt(rng, r.y0 + 2, r.y0 + r.h - 3);
         if (grid[by][bx] !== 1 || isNearGateOrCenter(r, bx, by, 1.5)) continue;
+        if (!r.isSpawnRoom && r.gateIn && Math.abs(bx - r.gateIn.tx) <= 1 && by >= r.gateIn.ty - 5) continue;
         if (r.barrels.some(o => Math.hypot(o.tx - bx, o.ty - by) < 2.2)) continue;
         r.barrels.push({ tx: bx, ty: by, worldX: toWorldX(bx), worldZ: toWorldZ(by) });
         break;
@@ -560,11 +561,23 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
       const initialCount = Math.min(6, 4 + Math.floor(zoneIndex * 0.7) + (r.index > 1 ? 1 : 0));
       let hasHeavy = false;
       for (let k = 0; k < initialCount; k++) {
-        for (let t = 0; t < 32; t++) {
+        for (let t = 0; t < 64; t++) {
           const ex = randInt(rng, r.x0 + 2, r.x0 + r.w - 3);
           const ey = randInt(rng, r.y0 + 2, r.y0 + r.h - 3);
           if (grid[ey][ex] !== 1) continue;
-          if (r.gateIn && Math.hypot(ex - r.gateIn.tx, ey - r.gateIn.ty) < 3.4) continue;
+          if (r.gateIn) {
+            const gx = r.gateIn.tx;
+            const gy = r.gateIn.ty;
+            const dGate = Math.hypot(ex - gx, ey - gy);
+            // 敌兵必须部署在关卡纵深与左右翼侧，绝不站在入口门廊正前方让玩家门外白打
+            if (t < 36) {
+              if (dGate < 4.8 || ey > gy - 4 || Math.abs(ex - gx) <= 2) continue;
+            } else if (t < 54) {
+              if (dGate < 4.4 || ey > r.y0 + Math.floor(r.h * 0.55)) continue;
+            } else {
+              if (dGate < 3.8) continue;
+            }
+          }
           if (r.enemies.some(o => Math.hypot(o.tx - ex, o.ty - ey) < 2.0)) continue;
 
           let chosen;
@@ -580,7 +593,12 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
           for (let w = 0; w < 2; w++) {
             const wx = Math.max(r.x0 + 1, Math.min(r.x0 + r.w - 2, ex + randInt(rng, -3, 3)));
             const wy = Math.max(r.y0 + 1, Math.min(r.y0 + r.h - 2, ey + randInt(rng, -3, 3)));
-            if (grid[wy][wx] === 1) waypoints.push({ x: toWorldX(wx), z: toWorldZ(wy) });
+            const wpSafe = !r.gateIn || (
+              Math.hypot(wx - r.gateIn.tx, wy - r.gateIn.ty) >= 4.2 &&
+              wy <= r.gateIn.ty - 3 &&
+              (Math.abs(wx - r.gateIn.tx) >= 2 || wy <= r.gateIn.ty - 5)
+            );
+            if (grid[wy][wx] === 1 && wpSafe) waypoints.push({ x: toWorldX(wx), z: toWorldZ(wy) });
           }
 
           r.enemies.push({ type: chosen.id, tx: ex, ty: ey, worldX: toWorldX(ex), worldZ: toWorldZ(ey), waypoints });

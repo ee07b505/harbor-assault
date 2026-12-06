@@ -31,6 +31,11 @@ import {
   drawTacticalOverlays,
 } from './squadDirector.js';
 
+function isUnvisitedCombatRoom(game, roomIdx) {
+  const r = game?.layout?.rooms?.[roomIdx];
+  return Boolean(r && (r.isCombatRoom || r.isBossRoom) && r.state === 'UNVISITED');
+}
+
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -272,7 +277,12 @@ export function applyCommandosTacticalAI(GameClass) {
   // 2. 出生敌兵附带双层 3D 视野锥与战术状态字段
   proto.spawnEnemy = function spawnEnemy(...args) {
     const enemy = origSpawnEnemy.apply(this, args);
-    if (enemy) initEnemyTacticalFields(this, enemy);
+    if (enemy) {
+      initEnemyTacticalFields(this, enemy);
+      if (isUnvisitedCombatRoom(this, enemy.roomIndex) && enemy.vis?.root) {
+        enemy.vis.root.visible = false;
+      }
+    }
     return enemy;
   };
 
@@ -321,6 +331,9 @@ export function applyCommandosTacticalAI(GameClass) {
         e._radioPackAttached = false;
         attachRadioOfficerPack(e);
       }
+      if (e.alive && e.vis?.root && isUnvisitedCombatRoom(this, e.roomIndex)) {
+        e.vis.root.visible = false;
+      }
     }
     return res;
   };
@@ -330,20 +343,21 @@ export function applyCommandosTacticalAI(GameClass) {
     if (!this.layout || roomIdx < 0 || roomIdx >= this.layout.rooms.length) return;
     const room = this.layout.rooms[roomIdx];
     if (room.isBossRoom || room.isEventRoom || room.state !== 'UNVISITED') {
-      return origEnterRoom.call(this, roomIdx);
+      const res = origEnterRoom.call(this, roomIdx);
+      if (room.state !== 'UNVISITED') {
+        for (const e of this.enemies || []) {
+          if (e.alive && e.roomIndex === roomIdx && e.vis?.root) e.vis.root.visible = true;
+        }
+      }
+      return res;
     }
 
-    // 根治黄色激光闸门卡人：玩家完整跨出闸门北缘碰撞区 (TILE_SIZE*0.5 + radius + 0.08 = 1.485m) 前绝不落闸
+    // 根治黄色激光闸门卡人：玩家完整跨出闸门北缘碰撞区 (TILE_SIZE*0.5 + radius + 0.08 = 1.485m) 前绝不落闸也不泄露房内敌情
     const p = this.player;
     const pr = p?.radius || 0.48;
     if (room.gateIn && p) {
       const clearZ = room.gateIn.worldZ - (TILE_SIZE * 0.5 + pr + 0.08);
       if (p.z >= clearZ) {
-        if (!room.explored) {
-          room.explored = true;
-          this.drawMinimap?.();
-          this.updateHUD?.();
-        }
         return;
       }
     }
@@ -376,6 +390,7 @@ export function applyCommandosTacticalAI(GameClass) {
     this.audio?.setCombatActive?.(false);
 
     for (const e of aliveInRoom) {
+      if (e.vis?.root) e.vis.root.visible = true;
       e.aiState = 0;
       e.aggro = 0;
       e.suspicion = 0;
@@ -429,6 +444,7 @@ export function applyCommandosTacticalAI(GameClass) {
   };
 
   proto.alertRoom = function alertRoom(roomIdx) {
+    if (isUnvisitedCombatRoom(this, roomIdx)) return;
     const room = this.layout?.rooms?.[roomIdx];
     if (!room || room.state === 'CLEARED') return;
     const first = this.enemies.find(e => e.alive && e.roomIndex === roomIdx);
@@ -448,6 +464,13 @@ export function applyCommandosTacticalAI(GameClass) {
   proto.triggerMelee = function triggerMelee(...args) {
     const prevCd = this.player?.meleeCooldown || 0;
     const res = origTriggerMelee.apply(this, args);
+    for (const e of this.enemies || []) {
+      if (e.alive && isUnvisitedCombatRoom(this, e.roomIndex)) {
+        e.burnTimer = 0;
+        e.stunTimer = 0;
+        e.slowTimer = 0;
+      }
+    }
     if (this.player && this.player.meleeCooldown > prevCd) {
       this._noiseSourceWeaponId = 'MELEE';
       this.alertEnemiesByNoise(this.player.x, this.player.z, WEAPON_NOISE_RADIUS.MELEE);
@@ -458,6 +481,13 @@ export function applyCommandosTacticalAI(GameClass) {
 
   proto.explodeAt = function explodeAt(x, z, radius, damage, fromPlayer, spawnsFire, appliesStun, fromBarrel) {
     const res = origExplodeAt.call(this, x, z, radius, damage, fromPlayer, spawnsFire, appliesStun, fromBarrel);
+    for (const e of this.enemies || []) {
+      if (e.alive && isUnvisitedCombatRoom(this, e.roomIndex)) {
+        e.burnTimer = 0;
+        e.stunTimer = 0;
+        e.slowTimer = 0;
+      }
+    }
     this._noiseSourceWeaponId = fromBarrel ? 'BARREL' : 'GRENADE';
     this.alertEnemiesByNoise(x, z, fromBarrel ? WEAPON_NOISE_RADIUS.BARREL : WEAPON_NOISE_RADIUS.GRENADE);
     this._noiseSourceWeaponId = null;
@@ -467,6 +497,7 @@ export function applyCommandosTacticalAI(GameClass) {
   // 7. 潜行暗杀 2× 暴击奖励 + 通讯兵受击打断/警报传导
   proto.damageEnemy = function damageEnemy(e, rawDamage, isCrit, isMelee, dirX, dirZ, bypassShield = false) {
     if (!e || !e.alive) return;
+    if (isUnvisitedCombatRoom(this, e.roomIndex)) return;
 
     let dmg = rawDamage;
     let crit = isCrit;
@@ -531,7 +562,21 @@ export function applyCommandosTacticalAI(GameClass) {
 
   // 9. 弹幕压制检测：玩家火力掠过敌兵 1.65m 内累计压制值，触发缩头躲避
   proto.updateProjectiles = function updateProjectiles(dt) {
+    const protectedBarrelHp = [];
     if (this.phase === 'playing' && this.projectiles?.length > 0) {
+      for (const proj of this.projectiles) {
+        if (proj.owner !== 'player' || !proj.hitIds) continue;
+        for (const e of this.enemies || []) {
+          if (e.alive && isUnvisitedCombatRoom(this, e.roomIndex)) {
+            proj.hitIds.add(e.id);
+          }
+        }
+      }
+      for (const b of this.barrels || []) {
+        if (b.alive && isUnvisitedCombatRoom(this, b.roomIndex)) {
+          protectedBarrelHp.push([b, b.hp]);
+        }
+      }
       for (const proj of this.projectiles) {
         if (proj.owner !== 'player') continue;
         for (const e of this.enemies) {
@@ -554,7 +599,11 @@ export function applyCommandosTacticalAI(GameClass) {
         }
       }
     }
-    return origUpdateProjectiles.call(this, dt);
+    const out = origUpdateProjectiles.call(this, dt);
+    for (const [b, hp] of protectedBarrelHp) {
+      if (b.alive) b.hp = hp;
+    }
+    return out;
   };
 
   // 10. 全面增强的敌兵 AI 主循环（双阶段：战前视野锥潜行/调查 + 战中 LKP 真实搜角、压制包抄、躲雷换弹）
@@ -575,6 +624,21 @@ export function applyCommandosTacticalAI(GameClass) {
     for (let idx = 0; idx < this.enemies.length; idx++) {
       const e = this.enemies[idx];
       if (!e.alive) continue;
+
+      if (isUnvisitedCombatRoom(this, e.roomIndex)) {
+        e.vx = 0;
+        e.vz = 0;
+        e.aiState = 0;
+        e.aggro = 0;
+        e.suspicion = 0;
+        e.burnTimer = 0;
+        e.stunTimer = 0;
+        e.slowTimer = 0;
+        e.hitFlash = 0;
+        if (e.vis?.root) e.vis.root.visible = false;
+        if (e.visionCone?.group) e.visionCone.group.visible = false;
+        continue;
+      }
 
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.alertShowTimer = Math.max(0, (e.alertShowTimer || 0) - dt);
@@ -1062,7 +1126,14 @@ export function applyCommandosTacticalAI(GameClass) {
     origSyncVisuals.call(this, dt);
     const now = performance.now() * 0.006;
     for (const e of this.enemies || []) {
-      if (!e.alive || e.cfg.isBoss) continue;
+      if (!e.alive) continue;
+      const hiddenUnvisited = isUnvisitedCombatRoom(this, e.roomIndex);
+      if (e.vis?.root) e.vis.root.visible = !hiddenUnvisited;
+      if (hiddenUnvisited) {
+        if (e.visionCone?.group) e.visionCone.group.visible = false;
+        continue;
+      }
+      if (e.cfg.isBoss) continue;
       if (e.isRadioOfficer && e._radioLedMat && e._radioWaveRing && e._radioWaveMat) {
         if (e.radioCallTimer > 0) {
           const pulse = (now * 2.4) % 1;
@@ -1104,7 +1175,7 @@ export function applyCommandosTacticalAI(GameClass) {
     });
   };
 
-  // 14. 扩展状态与自测套件（新增 3 项战术 AI 专项自测）
+  // 14. 扩展状态与自测套件（新增 4 项战术 AI 与未进房隔离专项自测）
   proto.exposeAgentHook = function exposeAgentHook() {
     origExposeAgentHook.call(this);
     const hook = window.__omGame;
@@ -1142,11 +1213,35 @@ export function applyCommandosTacticalAI(GameClass) {
         const combatRoom = this.layout?.rooms?.find(r => r.isCombatRoom && !r.isBossRoom);
         const radioOk = !combatRoom || this.enemies.some(e => e.roomIndex === combatRoom.index && e.isRadioOfficer);
 
+        // 专项回归自测：未进入战斗房前，房内敌兵站位远离入口走廊且处于未进房保护态，门外射击零伤害/零隐蔽泄漏
+        let unvisitedProtectedOk = true;
+        for (const r of this.layout?.rooms || []) {
+          if (!r.isCombatRoom || r.isBossRoom || !r.gateIn) continue;
+          for (const es of r.enemies || []) {
+            if (Math.hypot(es.tx - r.gateIn.tx, es.ty - r.gateIn.ty) < 3.6) {
+              unvisitedProtectedOk = false;
+            }
+          }
+        }
+        const unvisitedEnemy = (this.enemies || []).find(e => e.alive && isUnvisitedCombatRoom(this, e.roomIndex));
+        if (unvisitedEnemy) {
+          const prevHp = unvisitedEnemy.hp;
+          const prevState = unvisitedEnemy.aiState;
+          this.damageEnemy(unvisitedEnemy, 999, true, false, 0, -1, true);
+          if (unvisitedEnemy.hp !== prevHp || !unvisitedEnemy.alive || unvisitedEnemy.aiState !== prevState) {
+            unvisitedProtectedOk = false;
+          }
+          if (unvisitedEnemy.vis?.root && unvisitedEnemy.vis.root.visible !== false) {
+            unvisitedProtectedOk = false;
+          }
+        }
+
         return {
           ...base,
           vision_cone_dual_tier: visionConeDualTierOk,
           lkp_non_cheating_blackboard: lkpOk,
           radio_officer_assigned: radioOk,
+          unvisited_room_enemies_protected: unvisitedProtectedOk,
         };
       };
     }
