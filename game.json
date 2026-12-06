@@ -19,7 +19,7 @@
   "remixOf": null,
   "controls": "WASD 移动 · 靠墙/C 贴墙 · 墙角左键/Q 闪身 · Shift 滑铲 · Space 翻滚/撑越 · T 切副具 · G 投掷 · R 完美换弹 · F 交互 · 1-5切枪 · V 视野锥 · Esc 暂停",
   "createdAt": "2026-12-05T11:10:39.567Z",
-  "updatedAt": "2026-12-06T08:53:28.972Z",
+  "updatedAt": "2026-12-06T12:11:06.940Z",
   "kit": "arcade-2d",
   "metadataEdited": true,
   "mcpOrigin": {
@@ -27,7 +27,7 @@
     "clientName": "antigravity-client",
     "channel": "mcp_stdio",
     "lastAction": "status_updated",
-    "lastUpdatedAt": "2026-12-06T08:53:28.974Z"
+    "lastUpdatedAt": "2026-12-06T12:11:06.942Z"
   },
   "originSurface": "external_mcp",
   "playableAd": false,

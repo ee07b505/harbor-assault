@@ -4,7 +4,7 @@
 //    仅当玩家整圈碰撞体彻底越过激光闸门格北缘 (TILE_SIZE*0.5 + radius + 0.08 = 1.485m) 后再落锁，
 //    落锁时保底清出至 -1.645m + 零嵌墙脱困保护；同时补齐中文输入法(IME)物理键码(e.code)映射与 hiddenPaused 交互唤醒；
 // 2. 2.5D 全量障碍物/建筑物防遮挡：覆盖集装箱/双层叠箱/货架/储油罐/叉车/木箱堆/货仓侧墙/高灯柱/闸门柱/撤离门/黑市摊位/远景设施；
-//    拆分货仓左右侧墙、压低过长 5.4m 灯柱至 3.6m 并克隆独立材质，采用「9 射线视野锥 + 屏幕空间投影保护圈 + 南侧前景/近墙消隐」；
+//    拆分货仓左右侧墙、压低过长 5.4m 灯柱至 3.6m 并克隆独立材质，采用「精准 5 射线实体视线判定 + 可辨半透(0.62) + 3D 棱线框与贴墙光带反馈」；
 // 3. 通关全链路加固：伞兵落点安全校准(不卡掩体)、F2 重开取消切区定时器竞态、Boss 击杀清场与胜利慢动作免疫、救援条收起与全链路通关回归自测。
 import * as THREE from '../vendor/three.module.min.js';
 import { TILE_SIZE, generateZoneLayout } from './levelGen.js';
@@ -296,7 +296,106 @@ function createOcclusionBeaconRing() {
   return { group, ringMat, coreMat };
 }
 
-function syncOccluderMaterials(occ) {
+/** 贴墙/背靠掩体时在人物与掩体贴合面脚底亮起琥珀金接触光带，一眼感知自己已紧靠障碍物 */
+function createCoverContactBar() {
+  const group = new THREE.Group();
+  const barMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const bar = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 0.13), barMat);
+  bar.rotation.x = -Math.PI / 2;
+  bar.position.y = 0.08;
+  bar.renderOrder = 992;
+
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const core = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 0.055), glowMat);
+  core.rotation.x = -Math.PI / 2;
+  core.position.y = 0.085;
+  core.renderOrder = 993;
+
+  group.add(bar, core);
+  group.visible = false;
+  return { group, barMat, glowMat };
+}
+
+/** 为可虚化的场内高掩体构建贴地硬边底框 + 虚化期 3D 结构棱线框（告别纯透明纸片感，保留完整实体边界与靠墙触感） */
+function attachCoverFootprintFrame(occ, worldGroup, disposables) {
+  if (!occ || occ.kind !== 'cover' || !worldGroup) return;
+  const w = Math.max(0.6, occ.maxX - occ.minX);
+  const h = Math.max(0.8, occ.maxY - occ.minY);
+  const d = Math.max(0.6, occ.maxZ - occ.minZ);
+  const borderW = 0.075;
+
+  const group = new THREE.Group();
+  group.position.set(occ.cx, 0.055, occ.cz);
+  group.visible = false;
+  group.userData.noShadow = true;
+
+  const frameMat = new THREE.MeshBasicMaterial({
+    color: 0x93c5fd,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  const geoH = new THREE.PlaneGeometry(w + borderW, borderW);
+  const geoV = new THREE.PlaneGeometry(borderW, Math.max(0.1, d - borderW));
+
+  const topEdge = new THREE.Mesh(geoH, frameMat);
+  topEdge.rotation.x = -Math.PI / 2;
+  topEdge.position.z = -d * 0.5;
+  const botEdge = new THREE.Mesh(geoH, frameMat);
+  botEdge.rotation.x = -Math.PI / 2;
+  botEdge.position.z = d * 0.5;
+  const leftEdge = new THREE.Mesh(geoV, frameMat);
+  leftEdge.rotation.x = -Math.PI / 2;
+  leftEdge.position.x = -w * 0.5;
+  const rightEdge = new THREE.Mesh(geoV, frameMat);
+  rightEdge.rotation.x = -Math.PI / 2;
+  rightEdge.position.x = w * 0.5;
+
+  for (const m of [topEdge, botEdge, leftEdge, rightEdge]) {
+    m.userData.noShadow = true;
+    m.renderOrder = 40;
+    group.add(m);
+  }
+  worldGroup.add(group);
+
+  // 3D 结构棱线框（仅在掩体进入半透明状态时浮现，使 62% 半透集装箱/货架仍保持清晰立体轮廓与硬边边界）
+  const boxGeo = new THREE.BoxGeometry(w, h, d);
+  const wireGeo = new THREE.EdgesGeometry(boxGeo);
+  boxGeo.dispose();
+  const wireMat = new THREE.LineBasicMaterial({
+    color: 0xe2e8f0,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const wire = new THREE.LineSegments(wireGeo, wireMat);
+  wire.position.set(occ.cx, occ.minY + h * 0.5, occ.cz);
+  wire.visible = false;
+  wire.userData.noShadow = true;
+  wire.renderOrder = 42;
+  worldGroup.add(wire);
+
+  disposables.push(frameMat, geoH, geoV, wireMat, wireGeo);
+  occ.footprint = { group, frameMat, wire, wireMat };
+}
+
+function syncOccluderMaterials(occ, isContact = false) {
   const isFaded = occ.opacity < 0.96;
   for (const mat of occ.mats) {
     const baseOp = mat.userData?._baseOpacity ?? 1.0;
@@ -312,7 +411,23 @@ function syncOccluderMaterials(occ) {
   }
   for (const smat of occ.sprites || []) {
     const baseOp = smat.userData?._baseOpacity ?? 0.48;
-    smat.opacity = baseOp * (isFaded ? Math.max(0.12, occ.opacity) : 1.0);
+    smat.opacity = baseOp * (isFaded ? Math.max(0.24, occ.opacity) : 1.0);
+  }
+  if (occ.footprint) {
+    const showFrame = isFaded || isContact;
+    const fadeStrength = Math.min(1, Math.max(0, (0.96 - occ.opacity) / Math.max(0.1, 0.96 - occ.minOpacity)));
+    occ.footprint.group.visible = showFrame;
+    if (showFrame) {
+      occ.footprint.frameMat.color.setHex(isContact ? 0xfbbf24 : 0x93c5fd);
+      occ.footprint.frameMat.opacity = isContact ? 0.88 : (0.62 * fadeStrength);
+    }
+    if (occ.footprint.wire && occ.footprint.wireMat) {
+      occ.footprint.wire.visible = isFaded;
+      if (isFaded) {
+        occ.footprint.wireMat.color.setHex(isContact ? 0xfde68a : 0xe2e8f0);
+        occ.footprint.wireMat.opacity = (isContact ? 0.72 : 0.46) * fadeStrength;
+      }
+    }
   }
 }
 
@@ -344,6 +459,8 @@ export function applyVisionAndInputFixes(GameClass) {
     this._occTmpVec = new THREE.Vector3();
     this._occlusionRing = createOcclusionBeaconRing();
     this.scene.add(this._occlusionRing.group);
+    this._coverContactBar = createCoverContactBar();
+    this.scene.add(this._coverContactBar.group);
   };
 
   proto._disposeClonedOccluderMats = function _disposeClonedOccluderMats() {
@@ -418,12 +535,13 @@ export function applyVisionAndInputFixes(GameClass) {
     const buoyRoots = new Set((this.buoys || []).map(b => b.root));
     const standaloneTallMeshes = [];
 
-    for (const child of this.worldGroup.children) {
+    for (const child of [...this.worldGroup.children]) {
       if (!child || child === this.gulls?.root || buoyRoots.has(child)) continue;
       if (child.isInstancedMesh) continue;
 
       box.setFromObject(child);
-      if (box.isEmpty() || box.max.y <= 1.20) continue;
+      // 齐腰矮掩体（沙袋、静态工业铁桶 ≤ 1.45m）永不虚化，始终保持 100% 实体质感
+      if (box.isEmpty() || box.max.y <= 1.45) continue;
       box.getSize(size);
       box.getCenter(center);
 
@@ -449,7 +567,7 @@ export function applyVisionAndInputFixes(GameClass) {
         }
         const megaMeshes = [];
         child.traverse(ch => { if (ch.isMesh) megaMeshes.push(ch); });
-        const rec = createOccluderRecord(megaMeshes, 'mega', 0.08, bucket);
+        const rec = createOccluderRecord(megaMeshes, 'mega', 0.22, bucket);
         if (rec) occluders.push(rec);
         continue;
       }
@@ -458,7 +576,7 @@ export function applyVisionAndInputFixes(GameClass) {
         const gm = gateGroupMap.get(child);
         for (const sub of child.children) {
           if (!sub.isMesh || sub === gm.barrier) continue;
-          const rec = createOccluderRecord([sub], 'gate_post', 0.16, bucket);
+          const rec = createOccluderRecord([sub], 'gate_post', 0.56, bucket);
           if (rec) occluders.push(rec);
         }
         continue;
@@ -469,7 +587,7 @@ export function applyVisionAndInputFixes(GameClass) {
         child.traverse(ch => {
           if (ch.isMesh && !ch.userData?.noShadow) frameMeshes.push(ch);
         });
-        const rec = createOccluderRecord(frameMeshes, 'exit_gate', 0.16, bucket);
+        const rec = createOccluderRecord(frameMeshes, 'exit_gate', 0.56, bucket);
         if (rec) occluders.push(rec);
         continue;
       }
@@ -481,7 +599,7 @@ export function applyVisionAndInputFixes(GameClass) {
         child.children.some(c => c.isSprite);
       if (isLampPost) {
         const { solidMeshes, haloSprites } = compactLampPostGroup(child);
-        const rec = createOccluderRecord(solidMeshes, 'lamp', 0.08, bucket, haloSprites);
+        const rec = createOccluderRecord(solidMeshes, 'lamp', 0.34, bucket, haloSprites);
         if (rec) occluders.push(rec);
         continue;
       }
@@ -504,8 +622,8 @@ export function applyVisionAndInputFixes(GameClass) {
           if (mCenter.x < center.x) leftMeshes.push(ch);
           else rightMeshes.push(ch);
         });
-        const recL = createOccluderRecord(leftMeshes, 'wall', 0.10, bucket);
-        const recR = createOccluderRecord(rightMeshes, 'wall', 0.10, bucket);
+        const recL = createOccluderRecord(leftMeshes, 'wall', 0.28, bucket);
+        const recR = createOccluderRecord(rightMeshes, 'wall', 0.28, bucket);
         if (recL) occluders.push(recL);
         if (recR) occluders.push(recR);
         continue;
@@ -521,8 +639,11 @@ export function applyVisionAndInputFixes(GameClass) {
         child.traverse(ch => {
           if (ch.isMesh && !(ch.userData?.noShadow && ch.position.y < 0.25)) grpMeshes.push(ch);
         });
-        const rec = createOccluderRecord(grpMeshes, 'cover', 0.15, bucket);
-        if (rec) occluders.push(rec);
+        const rec = createOccluderRecord(grpMeshes, 'cover', 0.62, bucket);
+        if (rec) {
+          attachCoverFootprintFrame(rec, this.worldGroup, bucket);
+          occluders.push(rec);
+        }
       }
     }
 
@@ -541,20 +662,23 @@ export function applyVisionAndInputFixes(GameClass) {
           groupMeshes.push(standaloneTallMeshes[j].mesh);
         }
       }
-      const rec = createOccluderRecord(groupMeshes, 'cover', 0.14, bucket);
-      if (rec) occluders.push(rec);
+      const rec = createOccluderRecord(groupMeshes, 'cover', 0.62, bucket);
+      if (rec) {
+        attachCoverFootprintFrame(rec, this.worldGroup, bucket);
+        occluders.push(rec);
+      }
     }
 
     for (const st of this.marketStalls || []) {
       if (!st?.vis?.root) continue;
       st.vis.root.updateMatrixWorld(true);
       box.setFromObject(st.vis.root);
-      if (box.isEmpty() || box.max.y <= 1.25) continue;
+      if (box.isEmpty() || box.max.y <= 1.45) continue;
       const stallMeshes = [];
       st.vis.root.traverse(ch => {
         if (ch.isMesh && !ch.userData?.noShadow) stallMeshes.push(ch);
       });
-      const rec = createOccluderRecord(stallMeshes, 'stall', 0.18, bucket);
+      const rec = createOccluderRecord(stallMeshes, 'stall', 0.56, bucket);
       if (rec) occluders.push(rec);
     }
 
@@ -579,29 +703,25 @@ export function applyVisionAndInputFixes(GameClass) {
     const cz = cam.position.z;
     const px = p.x;
     const pz = p.z;
-    const tx = this.camTarget?.x ?? px;
-    const tz = this.camTarget?.z ?? pz;
 
     tmpV.set(px, 0.95, pz).applyMatrix4(projMat);
     const pNdcX = tmpV.x;
     const pNdcY = tmpV.y;
     const pNdcZ = tmpV.z;
 
+    // 精准对齐人物本体的 5 条视线（脚/躯干/头部 + 紧凑躯干左右侧），绝不误虚化正面或东西侧贴靠的未遮挡掩体
     const targets = [
-      [px, 0.22, pz],
-      [px, 1.05, pz],
-      [px, 1.82, pz],
-      [px - 1.85, 0.85, pz],
-      [px + 1.85, 0.85, pz],
-      [px, 0.85, pz - 1.85],
-      [px, 0.85, pz + 1.85],
-      [px - 1.55, 0.72, pz + 1.55],
-      [tx, 0.75, tz],
+      [px, 0.25, pz],
+      [px, 0.95, pz],
+      [px, 1.55, pz],
+      [px - 0.24, 0.95, pz],
+      [px + 0.24, 0.95, pz],
     ];
 
     const isPlaying = this.phase === 'playing';
-    const rateOut = Math.min(1, Math.max(0.22, dt * 24));
-    const rateIn = Math.min(1, Math.max(0.08, dt * 8));
+    const isHugging = Boolean(isPlaying && (p.action === 'COVER_HUG' || p.action === 'CORNER_READY'));
+    const rateOut = Math.min(1, Math.max(0.20, dt * 18));
+    const rateIn = Math.min(1, Math.max(0.10, dt * 9));
     let anyOccluding = false;
 
     for (const occ of occluders) {
@@ -613,91 +733,91 @@ export function applyVisionAndInputFixes(GameClass) {
         const maxRange = occ.kind === 'wall' ? 28 : occ.kind === 'mega' ? 60 : 22;
 
         if (distX <= maxRange + occ.hx && distZ <= maxRange + occ.hz) {
-          const padXZ = occ.kind === 'wall' ? 0.95 : occ.kind === 'lamp' ? 0.80 : 0.70;
-          const bMinX = occ.minX - padXZ;
-          const bMaxX = occ.maxX + padXZ;
-          const bMinY = Math.max(0.05, occ.minY - 0.10);
-          const bMaxY = occ.maxY + 0.42;
-          const bMinZ = occ.minZ - padXZ;
-          const bMaxZ = occ.maxZ + padXZ;
+          // 仅当掩体确实位于玩家南侧（夹在斜俯视南侧镜头与人物之间）或为场外高墙/巨型建筑/路灯时才检测遮挡
+          const isOuterBackdrop = occ.kind === 'wall' || occ.kind === 'lamp' || occ.kind === 'mega';
+          const canOccludeFromSouth = isOuterBackdrop || occ.maxZ > pz + 0.12;
 
-          for (let i = 0; i < targets.length; i++) {
-            const tp = targets[i];
-            if (
-              segmentIntersectsBox(
-                cx, cy, cz,
-                tp[0] - cx, tp[1] - cy, tp[2] - cz,
-                bMinX, bMaxX, bMinY, bMaxY, bMinZ, bMaxZ
-              )
-            ) {
-              occluding = true;
-              break;
+          if (canOccludeFromSouth) {
+            const padXZ = occ.kind === 'wall' ? 0.55 : occ.kind === 'lamp' ? 0.45 : 0.02;
+            const bMinX = occ.minX - padXZ;
+            const bMaxX = occ.maxX + padXZ;
+            const bMinY = Math.max(0.05, occ.minY - 0.05);
+            const bMaxY = occ.maxY + (occ.kind === 'cover' ? 0.04 : 0.16);
+            const bMinZ = occ.minZ - padXZ;
+            const bMaxZ = occ.maxZ + padXZ;
+
+            for (let i = 0; i < targets.length; i++) {
+              const tp = targets[i];
+              if (
+                segmentIntersectsBox(
+                  cx, cy, cz,
+                  tp[0] - cx, tp[1] - cy, tp[2] - cz,
+                  bMinX, bMaxX, bMinY, bMaxY, bMinZ, bMaxZ
+                )
+              ) {
+                occluding = true;
+                break;
+              }
             }
           }
 
           if (!occluding && occ.kind === 'wall') {
-            const nearWallX = Math.abs(px - occ.cx) < 4.8;
-            const alongWallZ = pz >= occ.minZ - 2.5 && pz <= occ.maxZ + 6.5;
+            const nearWallX = Math.abs(px - occ.cx) < 4.5;
+            const alongWallZ = pz >= occ.minZ - 2.2 && pz <= occ.maxZ + 6.0;
             if (nearWallX && alongWallZ) occluding = true;
           }
           if (!occluding && occ.kind === 'lamp') {
-            if (Math.hypot(px - occ.cx, pz - occ.cz) < 6.8 && occ.cz >= pz - 2.2) {
+            if (Math.hypot(px - occ.cx, pz - occ.cz) < 5.6 && occ.cz >= pz - 0.8) {
               occluding = true;
             }
           }
 
-          if (!occluding) {
-            const isForeground =
-              occ.maxZ > pz - 1.5 ||
-              occ.kind === 'wall' ||
-              occ.kind === 'lamp' ||
-              occ.kind === 'mega';
+          // 场内实心箱体类 cover 仅以 5 条精确 3D 镜头射线判定遮挡（杜绝东西侧靠墙时因斜投影外接矩形产生误虚化）；
+          // 场外高墙/巨型建筑/灯柱/摊位/门柱继续启用屏幕空间投影保护兜底
+          if (!occluding && canOccludeFromSouth && occ.kind !== 'cover') {
+            let ndcMinX = Infinity, ndcMaxX = -Infinity;
+            let ndcMinY = Infinity, ndcMaxY = -Infinity;
+            let nearPlayerDepth = false;
+            let visibleCorner = false;
 
-            if (isForeground) {
-              let ndcMinX = Infinity, ndcMaxX = -Infinity;
-              let ndcMinY = Infinity, ndcMaxY = -Infinity;
-              let nearPlayerDepth = false;
-              let visibleCorner = false;
-
-              const xs = [occ.minX, occ.maxX];
-              const ys = [occ.minY, occ.maxY];
-              const zs = [occ.minZ, occ.maxZ];
-              for (let xi = 0; xi < 2; xi++) {
-                for (let yi = 0; yi < 2; yi++) {
-                  for (let zi = 0; zi < 2; zi++) {
-                    tmpV.set(xs[xi], ys[yi], zs[zi]).applyMatrix4(projMat);
-                    if (tmpV.z >= -1.05 && tmpV.z <= 1.05) {
-                      visibleCorner = true;
-                      if (tmpV.x < ndcMinX) ndcMinX = tmpV.x;
-                      if (tmpV.x > ndcMaxX) ndcMaxX = tmpV.x;
-                      if (tmpV.y < ndcMinY) ndcMinY = tmpV.y;
-                      if (tmpV.y > ndcMaxY) ndcMaxY = tmpV.y;
-                      if (tmpV.z < pNdcZ + 0.015) nearPlayerDepth = true;
-                    }
+            const xs = [occ.minX, occ.maxX];
+            const ys = [occ.minY, occ.maxY];
+            const zs = [occ.minZ, occ.maxZ];
+            for (let xi = 0; xi < 2; xi++) {
+              for (let yi = 0; yi < 2; yi++) {
+                for (let zi = 0; zi < 2; zi++) {
+                  tmpV.set(xs[xi], ys[yi], zs[zi]).applyMatrix4(projMat);
+                  if (tmpV.z >= -1.05 && tmpV.z <= 1.05) {
+                    visibleCorner = true;
+                    if (tmpV.x < ndcMinX) ndcMinX = tmpV.x;
+                    if (tmpV.x > ndcMaxX) ndcMaxX = tmpV.x;
+                    if (tmpV.y < ndcMinY) ndcMinY = tmpV.y;
+                    if (tmpV.y > ndcMaxY) ndcMaxY = tmpV.y;
+                    if (tmpV.z < pNdcZ + 0.008) nearPlayerDepth = true;
                   }
                 }
               }
+            }
 
-              if (visibleCorner && nearPlayerDepth) {
-                const marginX = occ.kind === 'wall' ? 0.25 : 0.18;
-                const marginY = occ.kind === 'wall' ? 0.28 : 0.22;
-                const overlapsPlayerZone =
-                  ndcMaxX >= pNdcX - marginX &&
-                  ndcMinX <= pNdcX + marginX &&
-                  ndcMaxY >= pNdcY - marginY &&
-                  ndcMinY <= pNdcY + marginY;
+            if (visibleCorner && nearPlayerDepth) {
+              const marginX = occ.kind === 'wall' ? 0.20 : 0.06;
+              const marginY = occ.kind === 'wall' ? 0.22 : 0.08;
+              const overlapsPlayerZone =
+                ndcMaxX >= pNdcX - marginX &&
+                ndcMinX <= pNdcX + marginX &&
+                ndcMaxY >= pNdcY - marginY &&
+                ndcMinY <= pNdcY + marginY;
 
-                const intrudesSouthForeground =
-                  (occ.kind === 'lamp' || occ.kind === 'wall' || occ.kind === 'mega') &&
-                  occ.maxZ > pz + 1.0 &&
-                  ndcMaxX >= -1.02 &&
-                  ndcMinX <= 1.02 &&
-                  ndcMaxY >= -1.02 &&
-                  ndcMinY <= 0.20;
+              const intrudesSouthForeground =
+                isOuterBackdrop &&
+                occ.maxZ > pz + 1.0 &&
+                ndcMaxX >= -1.02 &&
+                ndcMinX <= 1.02 &&
+                ndcMaxY >= -1.02 &&
+                ndcMinY <= 0.20;
 
-                if (overlapsPlayerZone || intrudesSouthForeground) {
-                  occluding = true;
-                }
+              if (overlapsPlayerZone || intrudesSouthForeground) {
+                occluding = true;
               }
             }
           }
@@ -711,11 +831,20 @@ export function applyVisionAndInputFixes(GameClass) {
       occ.opacity += (targetOp - occ.opacity) * rate;
       if (Math.abs(occ.opacity - targetOp) < 0.012) occ.opacity = targetOp;
 
-      syncOccluderMaterials(occ);
+      // 检测玩家是否正在紧贴/背靠该高掩体（靠背时底框与棱线亮琥珀金，强化“已贴紧掩体”的空间触感）
+      let isContact = false;
+      if (isPlaying && occ.kind === 'cover') {
+        const dxEdge = Math.max(occ.minX - px, 0, px - occ.maxX);
+        const dzEdge = Math.max(occ.minZ - pz, 0, pz - occ.maxZ);
+        const edgeDist = Math.hypot(dxEdge, dzEdge);
+        isContact = isHugging ? edgeDist < 0.85 : (occ.opacity < 0.94 && edgeDist < 0.65);
+      }
+
+      syncOccluderMaterials(occ, isContact);
     }
 
     if (this._occlusionRing) {
-      const targetRingOp = isPlaying && anyOccluding ? 0.56 : 0.0;
+      const targetRingOp = isPlaying && anyOccluding ? 0.52 : 0.0;
       const curOp = this._occlusionRing.ringMat.opacity;
       const nextOp = curOp + (targetRingOp - curOp) * Math.min(1, dt * 14);
       this._occlusionRing.ringMat.opacity = nextOp < 0.01 ? 0 : nextOp;
@@ -724,6 +853,23 @@ export function applyVisionAndInputFixes(GameClass) {
       if (this._occlusionRing.group.visible) {
         this._occlusionRing.group.position.set(px, 0.10, pz);
         this._occlusionRing.group.rotation.y = p.yaw || 0;
+      }
+    }
+
+    // 贴墙/背靠掩体接触光带：无论高低掩体或是否虚化，背靠即刻在墙面脚下亮起清晰琥珀金接触线
+    if (this._coverContactBar) {
+      const wantContact = isHugging && (Math.abs(p.coverNx || 0) + Math.abs(p.coverNz || 0)) > 0.5;
+      const targetBarOp = wantContact ? 0.88 : 0.0;
+      const curOp = this._coverContactBar.barMat.opacity;
+      const nextOp = curOp + (targetBarOp - curOp) * Math.min(1, dt * 18);
+      this._coverContactBar.barMat.opacity = nextOp < 0.01 ? 0 : nextOp;
+      this._coverContactBar.glowMat.opacity = nextOp < 0.01 ? 0 : nextOp * 0.95;
+      this._coverContactBar.group.visible = nextOp >= 0.01;
+      if (this._coverContactBar.group.visible) {
+        const nx = p.coverNx ?? 0;
+        const nz = p.coverNz ?? 1;
+        this._coverContactBar.group.position.set(px - nx * 0.48, 0.0, pz - nz * 0.48);
+        this._coverContactBar.group.rotation.y = Math.atan2(nx, nz);
       }
     }
 
@@ -1282,22 +1428,36 @@ export function applyVisionAndInputFixes(GameClass) {
           tallOccludersFaded: (this.tallOccluders || []).filter(o => o.opacity < 0.7).length,
         };
       }
-      if (t === 'teleportBehindTallCover') {
-        const occ = (this.tallOccluders || []).find(o => o.kind === 'cover' && o.topY >= 2.2)
-          || (this.tallOccluders || []).find(o => o.kind === 'wall' || o.kind === 'lamp');
-        if (!occ) return { ok: false, error: 'no_occluder' };
-        const targetX = occ.cx;
-        const targetZ = occ.minZ - 0.95;
+      if (t === 'teleportInFrontOfTallCover' || t === 'teleportBesideTallCover' || t === 'teleportBehindTallCover') {
+        const covers = (this.tallOccluders || []).filter(o => o.kind === 'cover' && o.topY >= 2.2);
+        const pool = covers.length ? covers : (this.tallOccluders || []).filter(o => o.kind === 'cover' || o.kind === 'wall' || o.kind === 'lamp');
+        if (!pool.length) return { ok: false, error: 'no_occluder' };
+        let occ = pool[0];
+        let bestD = Infinity;
+        for (const o of pool) {
+          const d = Math.hypot(o.cx - this.player.x, o.cz - this.player.z);
+          if (d < bestD) { bestD = d; occ = o; }
+        }
+        const targetX = t === 'teleportBesideTallCover' ? (occ.minX - 0.56) : occ.cx;
+        const targetZ = t === 'teleportInFrontOfTallCover'
+          ? (occ.maxZ + 0.56)
+          : t === 'teleportBesideTallCover'
+            ? occ.cz
+            : (occ.minZ - 0.62);
         const safe = this._ensureStandablePosition(targetX, targetZ, this.player.radius || 0.48);
         this.player.x = safe.x;
         this.player.z = safe.z;
+        if (this.mouseWorld) { this.mouseWorld.x = safe.x; this.mouseWorld.z = safe.z; }
         this.camTarget.x = safe.x;
         this.camTarget.z = safe.z;
-        for (let i = 0; i < 6; i++) this.updateCamera(0.05);
+        for (let i = 0; i < 12; i++) this.updateCamera(0.05);
+        this.syncVisuals?.(0.016);
         return {
           ok: true,
+          mode: t,
           kind: occ.kind,
           occluderOpacity: Number(occ.opacity.toFixed(2)),
+          footprintVisible: Boolean(occ.footprint?.group?.visible),
           tallOccludersFaded: (this.tallOccluders || []).filter(o => o.opacity < 0.7).length,
         };
       }
@@ -1316,31 +1476,63 @@ export function applyVisionAndInputFixes(GameClass) {
           kinds.has('lamp');
 
         let occlusionFadeWorks = false;
-        const sampleOcc = (this.tallOccluders || []).find(o => o.kind === 'cover' || o.kind === 'wall');
+        const sampleOcc = (this.tallOccluders || []).find(o => o.kind === 'cover' && o.topY >= 2.2)
+          || (this.tallOccluders || []).find(o => o.kind === 'cover' || o.kind === 'wall');
         if (sampleOcc && this.player && this.camera) {
           const savedPx = this.player.x;
           const savedPz = this.player.z;
           const savedPhase = this.phase;
           const savedTx = this.camTarget.x;
           const savedTz = this.camTarget.z;
+          const savedMx = this.mouseWorld?.x;
+          const savedMz = this.mouseWorld?.z;
           const savedOps = this.tallOccluders.map(o => o.opacity);
 
+          // 1. 绕到高掩体北侧（真正被镜头遮挡）：柔和虚化至 0.54~0.70 保留清晰实体感（不再透明到消失）
           this.phase = 'playing';
           this.player.x = sampleOcc.cx;
-          this.player.z = sampleOcc.minZ - 0.95;
+          this.player.z = sampleOcc.minZ - 0.75;
+          if (this.mouseWorld) { this.mouseWorld.x = this.player.x; this.mouseWorld.z = this.player.z; }
           this.camTarget.x = this.player.x;
           this.camTarget.z = this.player.z;
-          for (let i = 0; i < 8; i++) this.updateCamera(0.05);
-          occlusionFadeWorks = sampleOcc.opacity <= 0.25;
+          for (let i = 0; i < 12; i++) this.updateCamera(0.05);
+          const behindOpacity = sampleOcc.opacity;
+          const behindOk = sampleOcc.kind === 'cover'
+            ? (behindOpacity >= 0.54 && behindOpacity <= 0.70)
+            : (behindOpacity <= 0.44);
+
+          // 2. 贴靠高掩体南侧正面（未遮挡镜头）：必须保持实心（>= 0.92），不误虚化
+          this.player.x = sampleOcc.cx;
+          this.player.z = sampleOcc.maxZ + 0.65;
+          if (this.mouseWorld) { this.mouseWorld.x = this.player.x; this.mouseWorld.z = this.player.z; }
+          this.camTarget.x = this.player.x;
+          this.camTarget.z = this.player.z;
+          for (let i = 0; i < 16; i++) this.updateCamera(0.05);
+          const frontSolidOk = sampleOcc.kind !== 'cover' || sampleOcc.opacity >= 0.92;
+
+          // 3. 贴靠高掩体西侧（侧面靠墙未遮挡镜头）：也必须保持实心（>= 0.92），不误虚化
+          this.player.x = sampleOcc.minX - 0.56;
+          this.player.z = sampleOcc.cz;
+          if (this.mouseWorld) { this.mouseWorld.x = this.player.x; this.mouseWorld.z = this.player.z; }
+          this.camTarget.x = this.player.x;
+          this.camTarget.z = this.player.z;
+          for (let i = 0; i < 16; i++) this.updateCamera(0.05);
+          const flankSolidOk = sampleOcc.kind !== 'cover' || sampleOcc.opacity >= 0.92;
+
+          occlusionFadeWorks = behindOk && frontSolidOk && flankSolidOk;
 
           this.player.x = savedPx;
           this.player.z = savedPz;
           this.phase = savedPhase;
           this.camTarget.x = savedTx;
           this.camTarget.z = savedTz;
+          if (this.mouseWorld && savedMx != null && savedMz != null) {
+            this.mouseWorld.x = savedMx;
+            this.mouseWorld.z = savedMz;
+          }
           this.tallOccluders.forEach((o, idx) => {
             o.opacity = savedOps[idx];
-            syncOccluderMaterials(o);
+            syncOccluderMaterials(o, false);
           });
           this.updateCamera(0.016);
         }
