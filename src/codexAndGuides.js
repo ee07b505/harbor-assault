@@ -1,5 +1,5 @@
 // 海港突击 · 实战体验增强适配层（零侵入解耦）
-// 1. 高爆油桶重做：1枪瞬爆 + 6.4m 大半径 272 核心爆伤 + 击退眩晕点燃（旁敌必杀/重甲重创，玩家自伤友好）
+// 1. 原版 POBG 静态化：工业铁桶为不可引爆静态掩体，仅油库栈桥刷新可被手雷/燃烧瓶点燃的紧凑漏油池
 // 2. 黑市营地 / 救援房显眼化：3D 入口发光引导箭头 + 清房精简播报 + 实时屏幕/世界指引箭头 + 摊位直显标牌
 // 3. 地面枪械与补给清晰标识：3D 彩色光柱 + 远距可辨武器名称/静音标签（近距 < 2.6m 高亮显示 [F]）
 // 4. Tab 键极简军械图鉴面板：严格遵循去啰嗦规范（无双标题、2-4 字按钮、单行列表、详情渐进披露）
@@ -14,6 +14,8 @@ import {
   ENEMY_TYPES,
   ZONES,
 } from './data.js';
+import { generateZoneLayout } from './levelGen.js';
+import { applyPobgStaticBarrels } from './pobgStaticBarrels.js';
 import { getWeaponSilhouette, getUpgradeIcon, HUD_ICONS } from './pobgIcons.js';
 import { WEAPON_NOISE_RADIUS, QUIET_AMBUSH_WEAPONS } from './stealthSense.js';
 
@@ -71,7 +73,7 @@ const ENEMY_NOTES = {
   heavy: '360 HP + 80 护甲，免疫轻火力压制；击杀必掉高级武器。',
   sapper: '中远距爆破手，玩家同掩体停留超 2 秒即投燃烧雷逼位。',
   drone: '高速自爆机，贴近蓄力 0.55 秒引爆；击毁爆炸波及周围目标。',
-  shield: '正面盾牌减免 80% 子弹伤害；高爆油桶、榴弹、手雷与侧背绕杀无视盾牌。',
+  shield: '正面盾牌减免 80% 子弹伤害；手雷、燃烧瓶、榴弹与侧背绕杀无视盾牌。',
   sniper: '窄长视野激光狙，红线锁定 0.58 秒后高伤狙击；烟幕与翻滚可规避。',
   boss: '终局双阶段 Boss：P1 机炮扇射/三连雷/冲锋；半血进 P2 开启收缩激光圈与迫击炮齐射。',
 };
@@ -860,16 +862,16 @@ function renderCodexContent(game, activeTab, selectedKey) {
       {
         key: 'sys:barrel',
         section: '战场设施',
-        icon: HUD_ICONS.bolt,
-        name: '高爆燃油桶',
-        sub: '1 枪瞬爆 · 272 伤',
-        badge: '必杀',
+        icon: HUD_ICONS.flame,
+        name: '工业铁桶 / 油库漏油池',
+        sub: '静态掩体 · 副具点火',
+        badge: '地形',
         renderDetail: () => `
           <div class="cd-hero">
-            <div class="cd-art">${HUD_ICONS.bolt}</div>
-            <div><div class="cd-h-title">高爆燃油桶</div><div class="cd-h-tags"><span class="codex-badge red">1 枪瞬爆</span><span class="codex-badge gold">6.4m · 272 伤</span></div></div>
+            <div class="cd-art">${HUD_ICONS.flame}</div>
+            <div><div class="cd-h-title">工业铁桶与油库漏油池</div><div class="cd-h-tags"><span class="codex-badge">静态防弹掩体</span><span class="codex-badge gold">油库手雷/燃烧瓶点火</span></div></div>
           </div>
-          <div class="cd-desc">任意枪械 1 发引爆，6.4m 范围造成最高 272 无视盾牌伤害，秒杀常规敌兵、震晕重甲并留 5 秒火场，支持连锁引爆。</div>
+          <div class="cd-desc">场景内的蓝灰工业铁桶为不可引爆的矮掩体，可挡弹、贴墙蹲伏与撑越。仅二号油库栈桥存在地面漏油池：子弹无法引爆，投掷破片雷或燃烧瓶可点燃 6 秒封路火海（10 伤/0.5秒）。集装箱等高掩体可遮挡爆炸冲击波。</div>
         `,
       },
       {
@@ -980,6 +982,7 @@ function renderCodexContent(game, activeTab, selectedKey) {
 }
 
 export function applyCodexAndGuides(GameClass) {
+  applyPobgStaticBarrels(GameClass);
   const proto = GameClass.prototype;
   if (proto._codexAndGuidesPatched) return;
   proto._codexAndGuidesPatched = true;
@@ -989,8 +992,6 @@ export function applyCodexAndGuides(GameClass) {
   const origSpawnPickup = proto.spawnPickup;
   const origCollectPickup = proto.collectPickup;
   const origRebuildLive = proto.rebuildLiveVisualsAfterAssets;
-  const origExplodeBarrel = proto.explodeBarrel;
-  const origDamagePlayer = proto.damagePlayer;
   const origCheckRoomClear = proto.checkRoomClear;
   const origStepSimulation = proto.stepSimulation;
   const origSyncVisuals = proto.syncVisuals;
@@ -1013,12 +1014,9 @@ export function applyCodexAndGuides(GameClass) {
     return origClearWorld.apply(this, args);
   };
 
-  // 2. 战区构建后：将油桶设为 1 枪瞬爆（15 HP），并在黑市/救援房入口铺设 3D 动态发光指引箭标
+  // 2. 战区构建后：在黑市/救援房入口铺设 3D 动态发光指引箭标（油桶已全面回归原版 POBG 静态掩体）
   proto.renderZoneGeometry = function renderZoneGeometry(layout, opts) {
     const res = origRenderZoneGeometry.call(this, layout, opts);
-    for (const b of this.barrels || []) {
-      b.hp = 15;
-    }
     this._eventChevrons = [];
     for (const r of layout?.rooms || []) {
       if (r.isEventRoom) {
@@ -1133,54 +1131,9 @@ export function applyCodexAndGuides(GameClass) {
     return out;
   };
 
-  // 4. 高爆燃油桶重做：6.4m 范围、165×1.65=272 核心必杀爆伤 + 击退眩晕点燃，且玩家自伤友好可控
-  proto.explodeBarrel = function explodeBarrel(b) {
-    if (!b || !b.alive) return;
-    const bRoom = this.layout?.rooms?.[b.roomIndex];
-    if (bRoom && (bRoom.isCombatRoom || bRoom.isBossRoom) && bRoom.state === 'UNVISITED') {
-      b.hp = 15;
-      return;
-    }
-    b.alive = false;
-    this.dynamicGroup?.remove(b.mesh);
-    spawnBarrelShockRing(this, b.x, b.z, 6.4);
-    this.spawnDamageNumber(b.x, 2.25, b.z, '高爆油桶!', 'crit');
-
-    this._barrelBlastDepth = (this._barrelBlastDepth || 0) + 1;
-    try {
-      this.explodeAt(b.x, b.z, 6.4, 165, true, true, true, true);
-    } finally {
-      this._barrelBlastDepth = Math.max(0, (this._barrelBlastDepth || 1) - 1);
-    }
-
-    // 对爆炸边缘侥幸存活的重甲敌兵施加明显震退、0.85s 眩晕与 5.5s 强燃烧
-    for (const e of this.enemies || []) {
-      if (!e.alive) continue;
-      const eRoom = this.layout?.rooms?.[e.roomIndex];
-      if (eRoom && (eRoom.isCombatRoom || eRoom.isBossRoom) && eRoom.state === 'UNVISITED') continue;
-      const dx = e.x - b.x;
-      const dz = e.z - b.z;
-      const d = Math.hypot(dx, dz);
-      if (d <= 6.4 + (e.cfg?.radius || 0.6)) {
-        e.burnTimer = Math.max(e.burnTimer || 0, 5.5);
-        if (!e.cfg.isBoss) {
-          e.stunTimer = Math.max(e.stunTimer || 0, 0.85);
-          const len = d > 0.05 ? d : 1;
-          const pushed = this.resolveCircleMove(e.x, e.z, (dx / len) * 1.15, (dz / len) * 1.15, e.cfg.radius);
-          e.x = pushed.x;
-          e.z = pushed.z;
-        }
-      }
-    }
-  };
-
-  proto.damagePlayer = function damagePlayer(rawDamage, killerName, weaponName, sourceX = null, sourceZ = null) {
-    let dmg = rawDamage;
-    if ((this._barrelBlastDepth || 0) > 0) {
-      // 玩家被自己引爆的油桶（含连锁引爆）波及时减半自伤，保证“炸怪爽、不误秒自己”
-      dmg = Math.min(48, Math.round(rawDamage * 0.45));
-    }
-    return origDamagePlayer.call(this, dmg, killerName, weaponName, sourceX, sourceZ);
+  // 4. 原版 POBG 静态化模式：保留安全无害空实现，彻底移除 1 枪 272 核爆油桶覆盖
+  proto.explodeBarrel = function explodeBarrel() {
+    return;
   };
 
   // 5. 清房后（待选完强化返回战斗瞬间）主动弹出黑市营地 / 救援信标精简播报
@@ -1331,7 +1284,7 @@ export function applyCodexAndGuides(GameClass) {
     });
   };
 
-  // 9. 补充专项自测：高爆油桶 1 枪引爆、Tab 图鉴 & F 换枪旧枪原位掉落保余弹
+  // 9. 补充专项自测：原版 POBG 静态铁桶 + 油库漏油池、Tab 图鉴 & F 换枪旧枪原位掉落保余弹
   proto.exposeAgentHook = function exposeAgentHook() {
     origExposeAgentHook.call(this);
     const hook = window.__omGame;
@@ -1363,11 +1316,14 @@ export function applyCodexAndGuides(GameClass) {
         return { ok: true, codexOpen: Boolean(this._codexOpen), tab: this._codexNav?.activeTab || null };
       }
       if (t === 'detonateNearestBarrel') {
-        const aliveBarrels = (this.barrels || []).filter(b => b.alive && b.roomIndex === this.activeRoomIndex);
-        const target = aliveBarrels[0] || (this.barrels || []).find(b => b.alive);
-        if (!target) return { ok: false, error: 'no_barrel' };
-        this.explodeBarrel(target);
-        return { ok: true, x: target.x, z: target.z };
+        return { ok: false, error: 'static_barrels_pobg_mode', explosiveBarrels: (this.barrels || []).length };
+      }
+      if (t === 'igniteNearestOilSpill') {
+        const sp = (this.oilSpills || []).find(o => !o.ignited && o.roomIndex === this.activeRoomIndex)
+          || (this.oilSpills || []).find(o => !o.ignited);
+        if (!sp) return { ok: false, error: 'no_oil_spill' };
+        const ignited = this.igniteOilSpill?.(sp, true);
+        return { ok: Boolean(ignited), x: sp.x, z: sp.z, activeFields: (this.fields || []).length };
       }
       if (t === 'dropTestWeapon') {
         const wId = action.weaponId || 'VSS';
@@ -1395,7 +1351,36 @@ export function applyCodexAndGuides(GameClass) {
     if (baseRunSelfTests) {
       hook.runSelfTests = () => {
         const res = baseRunSelfTests();
-        const barrelOneShotOk = (this.barrels || []).every(b => !b.alive || b.hp <= 15);
+        // 专项回归自测（方案 B 原版 POBG 静态化）：零可射爆红桶 + 静态工业桶矮掩体就位 + 油库漏油池严格远离出生点且防连片
+        const zeroExplosiveBarrels = (this.barrels || []).length === 0;
+        const hasStaticIndustrialBarrels = (this.layout?.rooms || []).some(
+          r => (r.containers || []).some(c => c.kind === 'industrial_barrel' && c.isLowCover === true)
+        );
+        const fuelLayout = generateZoneLayout(1, this.baseSeed || 48291);
+        const fuelCombatRooms = (fuelLayout?.rooms || []).filter(r => r.isCombatRoom && !r.isBossRoom);
+        let oilSpillRulesOk = fuelCombatRooms.length > 0 && fuelCombatRooms.every(r => (r.barrels || []).length === 0);
+        let fuelSpillCount = 0;
+        for (const r of fuelCombatRooms) {
+          const spills = r.oilSpills || [];
+          fuelSpillCount += spills.length;
+          if (spills.length > 2) oilSpillRulesOk = false;
+          for (let i = 0; i < spills.length; i++) {
+            for (let j = i + 1; j < spills.length; j++) {
+              if (Math.hypot(spills[i].tx - spills[j].tx, spills[i].ty - spills[j].ty) < 4.5) oilSpillRulesOk = false;
+            }
+            for (const es of r.enemies || []) {
+              if (Math.hypot(spills[i].tx - es.tx, spills[i].ty - es.ty) < 2.5) oilSpillRulesOk = false;
+            }
+          }
+        }
+        const pobgStaticBarrelsOk = Boolean(
+          zeroExplosiveBarrels &&
+          hasStaticIndustrialBarrels &&
+          oilSpillRulesOk &&
+          fuelSpillCount >= 1 &&
+          typeof this.hasExplosionLineOfSight === 'function' &&
+          typeof this.igniteOilSpill === 'function'
+        );
         const codexDomOk = Boolean(document.getElementById('codex-modal') && document.getElementById('btn-codex'));
         const evRoom = (this.layout?.rooms || []).find(r => r.isEventRoom);
         const marketLayoutOk = !evRoom || (typeof evRoom.doorWorldX === 'number' && typeof evRoom.sideDir === 'number');
@@ -1450,7 +1435,7 @@ export function applyCodexAndGuides(GameClass) {
         }
         return {
           ...res,
-          barrel_oneshot_lethal: barrelOneShotOk,
+          pobg_static_barrels_and_oil_spills: pobgStaticBarrelsOk,
           codex_modal_ready: codexDomOk,
           market_guide_anchors_ready: marketLayoutOk,
           weapon_swap_drops_old_to_ground: weaponSwapDropOk,

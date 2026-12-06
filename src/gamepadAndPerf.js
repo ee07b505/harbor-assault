@@ -58,7 +58,7 @@ export function resolvePlatformProfile(forcedMode = 'auto') {
   return 'tablet';
 }
 
-/** 软磁吸辅助瞄准（12° 锥内轻度吸附视野内敌兵或高爆油桶，保留玩家手动控枪权） */
+/** 软磁吸辅助瞄准（12.5° 锥内轻度吸附视野内敌兵，保留玩家手动控枪权） */
 export function computeSoftAimAssist(game, aimAngle, maxRange = 22) {
   if (!game || !game.player || game._platformPrefs?.aimAssist === false) return aimAngle;
   const px = game.player.x;
@@ -90,10 +90,6 @@ export function computeSoftAimAssist(game, aimAngle, maxRange = 22) {
   for (const e of game.enemies || []) {
     if (!e.alive || e.roomIndex !== game.activeRoomIndex) continue;
     evalTarget(e.x, e.z, 0.88);
-  }
-  for (const b of game.barrels || []) {
-    if (!b.alive || b.roomIndex !== game.activeRoomIndex) continue;
-    evalTarget(b.x, b.z, 1.05);
   }
   return bestAngle !== null ? bestAngle : aimAngle;
 }

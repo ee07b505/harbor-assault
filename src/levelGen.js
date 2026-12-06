@@ -157,6 +157,7 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
       reinforcements: [],
       reinforcementsTriggered: false,
       barrels: [],
+      oilSpills: [],
       lootboxes: [],
       destructibles: [],
       containers: [],
@@ -333,6 +334,7 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
         reinforcements: [],
         reinforcementsTriggered: false,
         barrels: [],
+        oilSpills: [],
         lootboxes: [],
         destructibles: [],
         containers: [],
@@ -463,7 +465,7 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
       worldZ: toWorldZ(cy + (ch - 1) * 0.5),
       color,
       kind,
-      isLowCover: kind === 'sandbag',
+      isLowCover: kind === 'sandbag' || kind === 'industrial_barrel',
     });
     return true;
   };
@@ -510,17 +512,15 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
       }
     }
 
-    // 易爆燃油桶
-    const barrelCount = r.isSpawnRoom ? 2 : r.isBossRoom ? 4 : zone.id === 'fuel' ? 4 : randInt(rng, 2, 3);
-    for (let b = 0; b < barrelCount; b++) {
-      for (let t = 0; t < 28; t++) {
+    // 原版 POBG 静态化：取消通用易爆红桶，改用不可引爆的静态工业铁桶掩体（可挡弹、可贴墙蹲伏与撑越）
+    const staticBarrelClusters = r.isSpawnRoom ? 1 : r.isBossRoom ? 2 : randInt(rng, 1, 2);
+    for (let b = 0; b < staticBarrelClusters; b++) {
+      for (let t = 0; t < 26; t++) {
         const bx = randInt(rng, r.x0 + 2, r.x0 + r.w - 3);
         const by = randInt(rng, r.y0 + 2, r.y0 + r.h - 3);
-        if (grid[by][bx] !== 1 || isNearGateOrCenter(r, bx, by, 1.5)) continue;
+        if (grid[by][bx] !== 1 || isNearGateOrCenter(r, bx, by, 2.0)) continue;
         if (!r.isSpawnRoom && r.gateIn && Math.abs(bx - r.gateIn.tx) <= 1 && by >= r.gateIn.ty - 5) continue;
-        if (r.barrels.some(o => Math.hypot(o.tx - bx, o.ty - by) < 2.2)) continue;
-        r.barrels.push({ tx: bx, ty: by, worldX: toWorldX(bx), worldZ: toWorldZ(by) });
-        break;
+        if (tryPlaceObstacle(r, bx, by, 1, 1, 'industrial_barrel')) break;
       }
     }
 
@@ -618,6 +618,48 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
           break;
         }
       }
+
+      // 油库栈桥专属：1~2 处小型地面漏油池（仅可被手雷/燃烧瓶点燃封路，严格远离门廊与敌兵出生点 ≥2.6 格，双油池间距 ≥4.8 格防连片）
+      if (zone.id === 'fuel' && r.isCombatRoom && !r.isBossRoom) {
+        const spillTarget = 2;
+        const cands = [];
+        for (let sy = r.y0 + 2; sy <= r.y0 + r.h - 3; sy++) {
+          for (let sx = r.x0 + 2; sx <= r.x0 + r.w - 3; sx++) {
+            if (grid[sy][sx] !== 1) continue;
+            if (r.gateIn && Math.hypot(sx - r.gateIn.tx, sy - r.gateIn.ty) < 3.0) continue;
+            if (r.gateOut && Math.hypot(sx - r.gateOut.tx, sy - r.gateOut.ty) < 2.8) continue;
+            if (r.gateIn && Math.abs(sx - r.gateIn.tx) <= 1 && sy >= r.gateIn.ty - 5) continue;
+            const minEnemyD = r.enemies.length
+              ? Math.min(...r.enemies.map(es => Math.hypot(es.tx - sx, es.ty - sy)))
+              : 5.0;
+            if (minEnemyD < 2.6) continue;
+            let nearCover = false;
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let ox = -1; ox <= 1; ox++) {
+                if (grid[sy + oy]?.[sx + ox] === 4) nearCover = true;
+              }
+            }
+            const distFromCenter = Math.hypot(sx - r.cx, sy - r.cy);
+            const idealBand = 1 - Math.min(1, Math.abs(minEnemyD - 3.5) / 3.5);
+            const midBand = 1 - Math.min(1, Math.abs(distFromCenter - 2.8) / 4.2);
+            const score = (nearCover ? 1.2 : 0) + idealBand * 2.0 + midBand * 1.1 + rng() * 0.25;
+            cands.push({ tx: sx, ty: sy, score });
+          }
+        }
+        cands.sort((a, b) => b.score - a.score);
+        for (const c of cands) {
+          if (r.oilSpills.length >= spillTarget) break;
+          if (r.oilSpills.some(o => Math.hypot(o.tx - c.tx, o.ty - c.ty) < 4.8)) continue;
+          r.oilSpills.push({
+            tx: c.tx,
+            ty: c.ty,
+            worldX: toWorldX(c.tx),
+            worldZ: toWorldZ(c.ty),
+            radius: 2.15,
+            ignited: false,
+          });
+        }
+      }
     }
   }
 
@@ -657,6 +699,7 @@ export function generateZoneLayout(zoneIndex, baseSeed) {
     r.enemies = r.enemies.filter(e => visited[e.ty]?.[e.tx] === 1);
     r.reinforcements = r.reinforcements.filter(e => visited[e.ty]?.[e.tx] === 1);
     r.barrels = r.barrels.filter(b => visited[b.ty]?.[b.tx] === 1);
+    r.oilSpills = (r.oilSpills || []).filter(o => visited[o.ty]?.[o.tx] === 1);
     r.destructibles = r.destructibles.filter(d => visited[d.ty]?.[d.tx] === 1);
     r.lootboxes = r.lootboxes.filter(l => visited[l.ty]?.[l.tx] === 1);
     r.worldCx = toWorldX(r.cx);

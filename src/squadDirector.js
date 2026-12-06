@@ -405,8 +405,9 @@ export function computeHazardEvadeVector(game, enemy) {
     }
   }
 
-  // 2. 地面持续火焰伤害场
-  for (const f of game.damageFields || []) {
+  // 2. 地面持续火焰伤害场（含油库引燃漏油池与燃烧瓶火海）
+  for (const f of (game.fields || game.damageFields || [])) {
+    if ((f.life ?? 1) <= 0.35) continue;
     const dx = enemy.x - f.x;
     const dz = enemy.z - f.z;
     const d = Math.hypot(dx, dz);
