@@ -3,7 +3,7 @@
 // 1. 修复第一关及全战区激光闸门提前在玩家面前落锁导致的卡关软锁；
 // 2. 地面发光通道引导箭标 + 出生房轻量键位指引（进入交火后自动淡出）；
 // 3. 拦截基础骨骼动画步速，消除滑铲/撑越/贴墙时腿部错乱空跑；
-// 4. 完整接入背身贴墙、墙角闪身出来射击→转身缩回、沙袋深蹲与单手撑越、360°战术滑铲与拐角盲投。
+// 4. 完整接入背身贴墙、墙角闪身出来射击→转身缩回、沙袋深蹲与单手撑越、360°战术滑铲（支持全武器/近战/副具滑铲攻击）、拐角盲投，以及翻滚 2.4× 加速换弹。
 import * as THREE from '../vendor/three.module.min.js';
 import { WEAPONS } from './data.js';
 import { TILE_SIZE } from './levelGen.js';
@@ -31,6 +31,12 @@ function isTacticalBodyAction(action) {
     action === 'VAULTING'
   );
 }
+
+function isCoverBodyAction(action) {
+  return action === 'COVER_HUG' || action === 'CORNER_READY' || action === 'CORNER_PEEK';
+}
+
+const ROLL_RELOAD_SPEED_MULT = 2.4;
 
 /** 扩展 HarborAudio，补充贴墙闷响、闪身/缩回微风、滑铲砂石摩擦与单手撑越音效 */
 function extendHarborAudio() {
@@ -74,7 +80,7 @@ function patchTacticalHudDom() {
     t.setAttribute('fill', '#7dd3fc');
     t.setAttribute('font-size', '9.6');
     t.setAttribute('font-weight', '700');
-    t.textContent = 'C 贴墙 · 墙角左键/Q 闪身 · Shift 滑铲 · 沙袋 Space 撑越 · T 切副具';
+    t.textContent = 'C 贴墙 · 墙角左键/Q 闪身 · Shift 滑铲射击 · Space 翻滚快换/撑越 · T 切副具';
     svg.appendChild(t);
   }
 
@@ -94,8 +100,8 @@ function patchTacticalHudDom() {
       '<span style="opacity:0.4;">|</span>' +
       '<span><b style="color:#7dd3fc;">C</b> 贴墙</span>' +
       '<span><b style="color:#7dd3fc;">左键/Q</b> 墙角闪身</span>' +
-      '<span><b style="color:#fbbf24;">Shift</b> 滑铲</span>' +
-      '<span><b style="color:#fbbf24;">Space</b> 翻滚/翻沙袋</span>';
+      '<span><b style="color:#fbbf24;">Shift</b> 滑铲射击</span>' +
+      '<span><b style="color:#fbbf24;">Space</b> 翻滚快换/撑越</span>';
     hud.appendChild(bar);
   }
 }
@@ -287,7 +293,7 @@ export function applyTacticalActions(GameClass) {
     initTacticalFields(this.player);
   };
 
-  // 4. 墙角闪身自动探出射击（支持单点缓冲开火，绝不吞枪！）+ 非墙角贴墙开火自动脱离射击
+  // 4. 墙角闪身自动探出射击（支持单点缓冲开火，绝不吞枪！）+ 滑铲射击低姿稳枪（全武器/近战/副具畅通）
   proto.tryFirePlayer = function tryFirePlayer(...args) {
     const p = this.player;
     if (!p || this.phase !== 'playing' || p.action === 'DEAD') return;
@@ -296,7 +302,7 @@ export function applyTacticalActions(GameClass) {
 
     const slot = this.currentSlotObj();
     if (slot && slot.id === 'MELEE') {
-      exitCoverHug(this);
+      if (isCoverBodyAction(p.action)) exitCoverHug(this);
       return origTryFirePlayer.apply(this, args);
     }
 
@@ -320,17 +326,21 @@ export function applyTacticalActions(GameClass) {
     }
 
     const peekStab = (p.peekStabilizeTimer || 0) > 0;
+    const slideStab = p.action === 'SLIDING';
     const savedSpread = p.moveSpread;
     const savedRecoilStrength = this.tuningValues.recoilStrength;
     if (peekStab) {
       p.moveSpread = 0;
       this.tuningValues.recoilStrength = savedRecoilStrength * 0.72;
+    } else if (slideStab) {
+      p.moveSpread = savedSpread * 0.55;
+      this.tuningValues.recoilStrength = savedRecoilStrength * 0.85;
     }
 
     try {
       return origTryFirePlayer.apply(this, args);
     } finally {
-      if (peekStab) {
+      if (peekStab || slideStab) {
         this.tuningValues.recoilStrength = savedRecoilStrength;
         p.moveSpread = Math.min(savedSpread, p.moveSpread);
       }
@@ -348,7 +358,7 @@ export function applyTacticalActions(GameClass) {
     }
   };
 
-  // 6. Space 键智能识别：面向沙袋优先单手撑越 Vault，否则执行原版 5 段翻滚
+  // 6. Space 键智能识别：面向沙袋优先单手撑越 Vault，否则执行原版 5 段翻滚（翻滚加速换弹 ×2.4，空仓翻滚自动起换）
   proto.triggerRoll = function triggerRoll(...args) {
     const p = this.player;
     if (!p || this.phase !== 'playing' || p.action === 'ROLLING' || p.action === 'VAULTING' || p.action === 'DEAD') return;
@@ -359,13 +369,31 @@ export function applyTacticalActions(GameClass) {
     if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
 
     if (tryStartLowCoverVault(this, mx, mz)) return;
-    exitCoverHug(this);
-    return origTriggerRoll.apply(this, args);
+    if (isCoverBodyAction(p.action)) exitCoverHug(this);
+    else if (p.action === 'SLIDING') p.action = 'FREE';
+    p._rollReloadBoostShown = false;
+    const out = origTriggerRoll.apply(this, args);
+    if (p.action === 'ROLLING') {
+      if (!p.reloading) {
+        const slot = this.currentSlotObj?.();
+        const cfg = this.currentWeaponCfg?.();
+        if (slot && cfg && slot.mag === 0 && slot.reserve > 0) {
+          this.startReload();
+        }
+      }
+      if (p.reloading && !p._rollReloadBoostShown) {
+        p._rollReloadBoostShown = true;
+        this.audio?.playPeekSnap?.(true);
+        this.vfx?.play('sparks', { position: [p.x, 1.05, p.z], count: 5 });
+        this.spawnDamageNumber(p.x, 2.08, p.z, '翻滚快换 ×2.4', 'armor');
+      }
+    }
+    return out;
   };
 
-  // 7. 近战攻击自动平滑退出贴墙
+  // 7. 近战攻击仅在贴墙时自动离墙；滑铲中近战绝不打断滑铲！
   proto.triggerMelee = function triggerMelee(...args) {
-    if (this.player && isTacticalBodyAction(this.player.action)) {
+    if (this.player && isCoverBodyAction(this.player.action)) {
       exitCoverHug(this);
     }
     return origTriggerMelee.apply(this, args);
@@ -406,7 +434,7 @@ export function applyTacticalActions(GameClass) {
     return origDamagePlayer.call(this, rawDamage, killerName, weaponName, sourceX, sourceZ);
   };
 
-  // 10. 主循环接入 3D 战术动作状态机 + 单点闪身缓冲射击兑现
+  // 10. 主循环接入 3D 战术动作状态机 + 滑铲全武器攻击 + 翻滚 2.4× 加速换弹
   proto.updatePlayer = function updatePlayer(dt) {
     const p = this.player;
     let ix = 0, iz = 0;
@@ -416,9 +444,12 @@ export function applyTacticalActions(GameClass) {
     if (this.keys.has('d') || this.keys.has('arrowright')) ix += 1;
 
     const wasTactical = isTacticalBodyAction(p.action);
+    const wasRolling = p.action === 'ROLLING';
+    const wasSliding = p.action === 'SLIDING';
     const preX = p.x;
     const preZ = p.z;
     const preWalkCycle = p.walkCycle;
+    const preContFire = p.continuousFireSec || 0;
 
     origUpdatePlayer.call(this, dt);
 
@@ -426,6 +457,20 @@ export function applyTacticalActions(GameClass) {
       p.x = preX;
       p.z = preZ;
       p.walkCycle = preWalkCycle;
+    }
+
+    // 翻滚换弹加速：翻滚期间换弹进度推进速率提升至 2.4×（叠加额外 1.4× dt，支持滚前/滚中按 R）
+    if ((wasRolling || p.action === 'ROLLING') && p.reloading) {
+      if (!p._rollReloadBoostShown) {
+        p._rollReloadBoostShown = true;
+        this.audio?.playPeekSnap?.(true);
+        this.vfx?.play('sparks', { position: [p.x, 1.05, p.z], count: 5 });
+        this.spawnDamageNumber(p.x, 2.08, p.z, '翻滚快换 ×2.4', 'armor');
+      }
+      p.reloadElapsed += dt * (ROLL_RELOAD_SPEED_MULT - 1.0);
+      if (p.reloadElapsed >= p.reloadDuration) {
+        this.finishReload(false);
+      }
     }
 
     let speed = this.tuningValues.playerSpeed;
@@ -463,20 +508,38 @@ export function applyTacticalActions(GameClass) {
         posAttr.needsUpdate = true;
       }
 
+      // 滑铲期间允许完整攻击：缓冲近战立即生效、全武器（全自动/半自动/栓动/霰弹/近战/副具）按住或点按均可流畅输出
+      if (p.action === 'SLIDING' && (this.meleeBuffer || 0) > 0 && p.meleeCooldown <= 0) {
+        this.meleeBuffer = 0;
+        this.triggerMelee(false);
+      }
+
+      const slot = this.currentSlotObj();
       const wCfg = this.currentWeaponCfg();
       // 兑现墙角单点缓冲开火（即使轻点左键松手，探出到位也会精准开枪！）
       if (p.action === 'CORNER_PEEK' && p.peekBufferedFire && (p.peekProgress || 0) >= 0.62 && wCfg && !p.reloading) {
         p.peekBufferedFire = false;
         this.tryFirePlayer();
+      } else if (this.mouseDownL && p.action === 'SLIDING') {
+        if (slot?.id === 'MELEE') {
+          if (p.meleeCooldown <= 0) this.triggerMelee(false);
+        } else if (slot?.id === 'GRENADE') {
+          if (p.grenadeCount > 0 && p.fireCooldown <= 0) this.throwGrenade(false);
+        } else if (wCfg && !p.reloading) {
+          if (wCfg.actionType === 'AUTO') {
+            p.continuousFireSec = (wasSliding ? preContFire : p.continuousFireSec) + dt;
+            this.tryFirePlayer();
+          } else if (p.fireCooldown <= 0) {
+            this.tryFirePlayer();
+          }
+        }
       } else {
-        const canFireNow =
-          p.action === 'SLIDING' ||
-          (p.action === 'CORNER_PEEK' && (p.peekProgress || 0) >= 0.58);
-        if (this.mouseDownL && canFireNow && wCfg && !p.reloading) {
+        const canPeekFire = p.action === 'CORNER_PEEK' && (p.peekProgress || 0) >= 0.58;
+        if (this.mouseDownL && canPeekFire && wCfg && !p.reloading) {
           if (wCfg.actionType === 'AUTO') {
             p.continuousFireSec += dt;
             this.tryFirePlayer();
-          } else if (p.action === 'CORNER_PEEK' && p.fireCooldown <= 0 && (p.peekProgress || 0) >= 0.64) {
+          } else if (p.fireCooldown <= 0 && (p.peekProgress || 0) >= 0.64) {
             this.tryFirePlayer();
           }
         }
@@ -584,7 +647,7 @@ export function applyTacticalActions(GameClass) {
     }
   };
 
-  // 13. 准星反馈
+  // 13. 准星反馈（翻滚快换青色加速环 / 滑铲稳枪金环 / 闪身首稳绿环）
   proto.drawCrosshair = function drawCrosshair() {
     origDrawCrosshair.call(this);
     if (this.phase !== 'playing' || !this.player || !this.crossCtx) return;
@@ -593,7 +656,23 @@ export function applyTacticalActions(GameClass) {
     const y = this.mouseScreen.y;
     const ctx = this.crossCtx;
 
-    if ((p.peekStabilizeTimer || 0) > 0) {
+    if (p.action === 'ROLLING' && p.reloading) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(x, y, 22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (p.action === 'SLIDING') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(x, y, 16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if ((p.peekStabilizeTimer || 0) > 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
       ctx.lineWidth = 1.8;
@@ -613,7 +692,7 @@ export function applyTacticalActions(GameClass) {
     }
   };
 
-  // 14. HUD 状态微标 + 出生房轻量键位引导
+  // 14. HUD 状态微标
   proto.updateHUD = function updateHUD() {
     origUpdateHUD.call(this);
     const bar = document.getElementById('tactical-onboard-bar');
@@ -625,10 +704,11 @@ export function applyTacticalActions(GameClass) {
     if (!buffEl) return;
 
     const tags = [];
-    if (p.action === 'COVER_HUG') tags.push(p.coverKind === 'low' ? '掩蔽 · Space 撑越' : '贴墙 · C 脱离');
+    if (p.action === 'ROLLING' && p.reloading) tags.push('翻滚快换 ×2.4');
+    else if (p.action === 'COVER_HUG') tags.push(p.coverKind === 'low' ? '掩蔽 · Space 撑越' : '贴墙 · C 脱离');
     else if (p.action === 'CORNER_READY') tags.push(p.coverKind === 'low' ? '掩蔽 [左键]' : '闪身 [左键/Q]');
     else if (p.action === 'CORNER_PEEK') tags.push('闪身射击');
-    else if (p.action === 'SLIDING') tags.push('滑铲');
+    else if (p.action === 'SLIDING') tags.push('滑铲射击');
     else if (p.action === 'VAULTING') tags.push('撑越');
     else if ((p.peekStabilizeTimer || 0) > 0) tags.push('首稳');
     else if (p.nearContextHint === 'vault') tags.push('[Space] 撑越');
@@ -651,7 +731,7 @@ export function applyTacticalActions(GameClass) {
     }
   };
 
-  // 15. 绑定 C 贴墙 / Shift 战术滑铲 / Q&E 主动探头
+  // 15. 绑定 C 贴墙 / Shift 战术滑铲（兼容中文输入法物理键码）
   proto.bindInputs = function bindInputs() {
     origBindInputs.call(this);
     patchTacticalHudDom();
@@ -667,9 +747,9 @@ export function applyTacticalActions(GameClass) {
       if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
       if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
 
-      if (k === 'c') {
+      if (k === 'c' || e.code === 'KeyC') {
         toggleManualCover(this, mx, mz);
-      } else if (e.key === 'Shift') {
+      } else if (e.key === 'Shift' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         tryStartTacticalSlide(this, mx, mz);
       }
     });
@@ -692,6 +772,8 @@ export function applyTacticalActions(GameClass) {
         gate0Locked: Boolean(gate0?.locked),
         gate0Z: gate0 ? Number(gate0.worldZ.toFixed(2)) : null,
         playerAction: p?.action || 'FREE',
+        reloading: Boolean(p?.reloading),
+        reloadProgress: p?.reloading ? Number((p.reloadElapsed / Math.max(0.01, p.reloadDuration)).toFixed(2)) : 0,
         coverKind: p?.coverKind || null,
         cornerReady: Boolean(p?.cornerReady),
         cornerSide: p?.cornerSide || 0,
@@ -734,7 +816,7 @@ export function applyTacticalActions(GameClass) {
     if (origRunSelfTests) {
       hook.runSelfTests = () => {
         const res = origRunSelfTests();
-        // 专项回归自测：模拟跨过 1 号闸门并锁闸后，玩家绝不卡在黄色激光栅栏碰撞盒中，四向可自由移动
+        // 专项回归自测 1：模拟跨过 1 号闸门并锁闸后，玩家绝不卡在黄色激光栅栏碰撞盒中，四向可自由移动
         let walkThroughOk = true;
         const g0 = this.layout?.gates?.[0];
         if (g0 && this.player) {
@@ -744,9 +826,7 @@ export function applyTacticalActions(GameClass) {
           g0.locked = true;
           const moveN = this.resolveCircleMove(g0.worldX, safeNorthZ, 0, -0.25, r);
           const moveE = this.resolveCircleMove(g0.worldX, safeNorthZ, 0.25, 0, r);
-          // 即使被外力推回旧错误点 (worldZ - 1.25)，脱困兜底也必须保证能自由脱身
           const escN = this.resolveCircleMove(g0.worldX, g0.worldZ - 1.25, 0, -0.2, r);
-          // 从合法北侧贴墙向南推不误反弹
           const legalNearGateZ = g0.worldZ - (TILE_SIZE * 0.5 + r) - 0.05;
           const pushS = this.resolveCircleMove(g0.worldX, legalNearGateZ, 0, 0.15, r);
           g0.locked = prevLocked;
@@ -756,9 +836,95 @@ export function applyTacticalActions(GameClass) {
             escN.z < g0.worldZ - (TILE_SIZE * 0.5 + r) &&
             pushS.z >= legalNearGateZ - 0.01;
         }
+
+        // 专项回归自测 2 & 3：滑铲期间可开枪/近战且不打断滑铲；翻滚期间换弹速度提升至 2.4×
+        let slideAttackOk = false;
+        let rollReloadFastOk = false;
+        const p = this.player;
+        if (p) {
+          const savedPhase = this.phase;
+          const snap = {
+            x: p.x, z: p.z, vx: p.vx, vz: p.vz,
+            action: p.action, slideTimer: p.slideTimer, slideCooldown: p.slideCooldown,
+            rollTimer: p.rollTimer, rollCooldown: p.rollCooldown,
+            fireCooldown: p.fireCooldown, meleeCooldown: p.meleeCooldown, meleeTimer: p.meleeTimer,
+            reloading: p.reloading, reloadElapsed: p.reloadElapsed, reloadDuration: p.reloadDuration,
+            activeSlot: p.activeSlot, shotsFired: this.runStats?.shotsFired || 0,
+            slots: p.slots.map(s => (s ? { ...s } : null)),
+            projLen: this.projectiles?.length || 0,
+          };
+          const savedPop = this.spawnDamageNumber;
+          this.spawnDamageNumber = () => {};
+          this.phase = 'playing';
+          try {
+            p.action = 'SLIDING';
+            p.slideTimer = 0.35;
+            p.slideDuration = 0.42;
+            p.slideDirX = 0;
+            p.slideDirZ = -1;
+            p.fireCooldown = 0;
+            p.meleeCooldown = 0;
+            p.reloading = false;
+            const gunIdx = p.slots.findIndex((s, i) => i <= 2 && s && WEAPONS[s.id]);
+            if (gunIdx >= 0) {
+              p.activeSlot = gunIdx;
+              p.slots[gunIdx].mag = Math.max(2, p.slots[gunIdx].mag);
+              const testMag = p.slots[gunIdx].mag;
+              this.tryFirePlayer();
+              const firedInSlide = p.slots[gunIdx].mag === testMag - 1 && p.action === 'SLIDING';
+              this.triggerMelee(false);
+              const meleeInSlide = p.meleeTimer > 0 && p.action === 'SLIDING';
+              slideAttackOk = firedInSlide && meleeInSlide;
+            }
+
+            if (gunIdx >= 0) {
+              p.activeSlot = gunIdx;
+              p.slots[gunIdx].mag = 0;
+              p.slots[gunIdx].reserve = Math.max(30, p.slots[gunIdx].reserve);
+              p.reloading = true;
+              p.reloadDuration = 2.0;
+              p.reloadElapsed = 0;
+              p.action = 'FREE';
+              this.updatePlayer(0.1);
+              const freeDelta = p.reloadElapsed;
+
+              p.reloading = true;
+              p.reloadDuration = 2.0;
+              p.reloadElapsed = 0;
+              p.action = 'ROLLING';
+              p.rollDuration = 0.5;
+              p.rollTimer = 0.45;
+              p.rollDirX = 0;
+              p.rollDirZ = -1;
+              p._rollReloadBoostShown = true;
+              this.updatePlayer(0.1);
+              const rollDelta = p.reloadElapsed;
+              rollReloadFastOk = freeDelta > 0.08 && rollDelta >= freeDelta * 2.2;
+            }
+          } finally {
+            this.phase = savedPhase;
+            this.spawnDamageNumber = savedPop;
+            if (this.projectiles && this.dynamicGroup) {
+              while (this.projectiles.length > snap.projLen) {
+                const pr = this.projectiles.pop();
+                if (pr?.mesh) this.dynamicGroup.remove(pr.mesh);
+              }
+            }
+            p.x = snap.x; p.z = snap.z; p.vx = snap.vx; p.vz = snap.vz;
+            p.action = snap.action; p.slideTimer = snap.slideTimer; p.slideCooldown = snap.slideCooldown;
+            p.rollTimer = snap.rollTimer; p.rollCooldown = snap.rollCooldown;
+            p.fireCooldown = snap.fireCooldown; p.meleeCooldown = snap.meleeCooldown; p.meleeTimer = snap.meleeTimer;
+            p.reloading = snap.reloading; p.reloadElapsed = snap.reloadElapsed; p.reloadDuration = snap.reloadDuration;
+            p.activeSlot = snap.activeSlot;
+            p.slots = snap.slots;
+            if (this.runStats) this.runStats.shotsFired = snap.shotsFired;
+          }
+        }
         return {
           ...res,
           gate_walkthrough_never_stucks: walkThroughOk,
+          slide_attack_allowed: slideAttackOk,
+          roll_accelerates_reload: rollReloadFastOk,
         };
       };
     }
