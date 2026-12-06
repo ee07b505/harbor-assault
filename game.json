@@ -1,0 +1,41 @@
+{
+  "rawPrompt": "3D斜俯视双摇杆海港突击Roguelite清房射击闯关游戏（复刻POBG核心循环与手感，100%原创黄昏战术工业海港皮肤）。直升机索降登岸，种子驱动3大递进海港战区（集装箱堆场/油库栈桥/海关货仓）+深水泊位双阶段Boss铁锚统领与二阶段红色激光警戒缩圈；3把初始武器三选一+5把海港掉落主武器（27步脉冲后座、5参数移动散布、零惩罚即时换弹）、右键快速近战撬棍与G键蓄力破片雷、可引爆燃油桶火场、清房后通用弹药磁吸、4状态AI（7类海港敌兵）、每清房点亮4x4可视化Bingo棋盘解锁8大爆发奖励升级、3套突击涂装、Easy/Normal/Hard三档POBG容错难度与速通计时榜、F2一键秒重开。",
+  "orientation": "landscape",
+  "id": "ecda7080-844f-4924-90bc-b361eacd6d03",
+  "title": "海港突击 · HARBOR ASSAULT",
+  "description": "3D 斜俯视海港突击战术射击闯关游戏。穿越集装箱堆场、L形油库栈桥、海关货仓直抵深水泊位迎战机甲双阶段「铁锚统领」，畅玩 16 把 3D 精模海港枪械、4 类战术副具（破片/烟雾/震撼/燃烧）、走私黑市与海难救援支线房、战术矩阵连线激能与潜行视野博弈。",
+  "genre": "shooter",
+  "style": "3d",
+  "setting": "modern",
+  "multiplayer": false,
+  "maxPlayers": 1,
+  "status": "ready",
+  "cover": "assets/cover.png",
+  "playUrl": "/api/games/ecda7080-844f-4924-90bc-b361eacd6d03/play/index.html",
+  "plays": 0,
+  "likes": 0,
+  "dislikes": 0,
+  "source": "mine",
+  "remixOf": null,
+  "controls": "WASD 移动 · 靠墙/C 贴墙 · 墙角左键/Q 闪身 · Shift 滑铲 · Space 翻滚/撑越 · T 切副具 · G 投掷 · R 完美换弹 · F 交互 · 1-5切枪 · V 视野锥 · Esc 暂停",
+  "createdAt": "2026-12-05T11:10:39.567Z",
+  "updatedAt": "2026-12-06T04:23:56.826Z",
+  "kit": "arcade-2d",
+  "metadataEdited": true,
+  "mcpOrigin": {
+    "hostAgent": "antigravity",
+    "clientName": "antigravity-client",
+    "channel": "mcp_stdio",
+    "lastAction": "presented",
+    "lastUpdatedAt": "2026-12-06T04:24:06.458Z"
+  },
+  "originSurface": "external_mcp",
+  "playableAd": false,
+  "i18n": {
+    "zh-CN": {
+      "title": "海港突击 · HARBOR ASSAULT",
+      "description": "3D 斜俯视海港突击战术射击闯关游戏。穿越集装箱堆场、油库栈桥与海关货仓直抵深水泊位迎战「铁锚统领」，体验 8 款海港枪械、准星随动换弹仪与战术矩阵连线激能。",
+      "controls": "WASD 移动 · 鼠标瞄准/左键射击 · 右键近战 · Space 战术翻滚 · R 换弹 · G 破片雷 · F 交互/拾取 · 1-5/滚轮切枪 · F2 重开 · Esc 暂停"
+    }
+  }
+}

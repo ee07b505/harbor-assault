@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "activePreset": "tactical",
+  "params": {
+    "playerSpeed": { "value": 5.2, "min": 3.8, "max": 7.5, "step": 0.2, "label": "突击移速(m/s)" },
+    "rollCooldown": { "value": 1.05, "min": 0.5, "max": 1.8, "step": 0.05, "label": "翻滚冷却(s)" },
+    "rollIFrames": { "value": 0.30, "min": 0.16, "max": 0.42, "step": 0.02, "label": "翻滚无敌帧(s)" },
+    "recoilStrength": { "value": 1.0, "min": 0.3, "max": 1.8, "step": 0.1, "label": "后座强度" },
+    "cameraLookAhead": { "value": 0.15, "min": 0.0, "max": 0.30, "step": 0.02, "label": "镜头鼠标前探" },
+    "screenShake": { "value": 1.0, "min": 0.0, "max": 1.8, "step": 0.1, "label": "射击震屏倍率" },
+    "bloomStrength": { "value": 0.82, "min": 0.0, "max": 1.6, "step": 0.05, "label": "选择性辉光强度" },
+    "exposure": { "value": 1.22, "min": 0.8, "max": 1.6, "step": 0.04, "label": "电影曝光亮度" }
+  },
+  "presets": {
+    "tactical": { "label": "战术标准", "playerSpeed": 5.2, "rollCooldown": 1.05, "rollIFrames": 0.30, "recoilStrength": 1.0, "cameraLookAhead": 0.15, "screenShake": 1.0, "bloomStrength": 0.82, "exposure": 1.22 },
+    "arcade": { "label": "爽快街机", "playerSpeed": 6.1, "rollCooldown": 0.75, "rollIFrames": 0.36, "recoilStrength": 0.7, "cameraLookAhead": 0.13, "screenShake": 0.85, "bloomStrength": 0.92, "exposure": 1.26 },
+    "hardcore": { "label": "硬核突击", "playerSpeed": 4.8, "rollCooldown": 1.25, "rollIFrames": 0.25, "recoilStrength": 1.35, "cameraLookAhead": 0.18, "screenShake": 1.2, "bloomStrength": 0.78, "exposure": 1.16 }
+  }
+}

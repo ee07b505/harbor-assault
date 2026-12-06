@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <title>海港突击 · HARBOR ASSAULT</title>
+  <link rel="icon" href="./assets/icon.svg">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <canvas id="game" aria-label="海港突击 3D 战场"></canvas>
+  <div class="vignette-overlay" aria-hidden="true"></div>
+  <div id="lowhp-vignette" class="lowhp-vignette" aria-hidden="true"></div>
+  <div id="zone-curtain" class="zone-curtain hidden" aria-hidden="true">
+    <div id="curtain-sub" class="curtain-sub"></div>
+    <div id="curtain-title" class="curtain-title"></div>
+  </div>
+  <canvas id="crosshair-layer" aria-hidden="true"></canvas>
+
+  <!-- === POBG 风格极简图标化局内 HUD === -->
+  <div id="hud-root" class="hidden" aria-live="polite">
+    <!-- Top-Left: POBG 速通计时 + 4点战区进度 -->
+    <div class="hud-tl">
+      <div class="timer-pill">
+        <svg class="hud-ico amber" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="10" cy="10.5" r="7"/><path d="M10 6.5v4l2.8 1.6"/><path d="M8 2h4"/></svg>
+        <span id="hud-timer" class="hud-timer">00:00.00</span>
+        <span id="hud-diff" class="diff-dot-tag">普通</span>
+      </div>
+      <div class="stage-strip">
+        <div id="hud-zone-pips" class="zone-pips" aria-label="战区进度"></div>
+        <span id="hud-zone" class="stage-label">堆场</span>
+        <span id="hud-room" class="room-label">1/3</span>
+      </div>
+    </div>
+
+    <!-- Top-Center: Boss 血条（仅 Boss 战显示） -->
+    <div class="hud-tc">
+      <div id="boss-bar-wrap" class="boss-bar-wrap hidden">
+        <div class="boss-title-row">
+          <svg class="boss-ico" viewBox="0 0 20 20" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M10 2.5c-4 0-7 2.8-7 6.5 0 2.2 1.1 4 2.6 5.1V17h2.2v-1.8h1.1V17h2.2v-1.8h1.1V17h2.2v-2.9c1.5-1.1 2.6-2.9 2.6-5.1 0-3.7-3-6.5-7-6.5zM7.4 10.6a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5.2 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
+          <span id="boss-name">铁锚统领</span>
+          <span id="boss-phase-tag" class="boss-phase">P1</span>
+        </div>
+        <div class="boss-track">
+          <div id="boss-hp-lag" class="boss-hp-lag"></div>
+          <div id="boss-hp-fill" class="boss-hp-fill"></div>
+          <div id="boss-armor-fill" class="boss-armor-fill"></div>
+        </div>
+      </div>
+      <div id="rescue-bar" class="rescue-bar hidden">
+        <div class="rescue-head">
+          <span class="rescue-title">海难救援信标 · 坚守防御</span>
+          <span id="rescue-timer" class="rescue-timer">15.0s</span>
+        </div>
+        <div class="rescue-track"><div id="rescue-fill" class="rescue-fill"></div></div>
+      </div>
+    </div>
+
+    <!-- Top-Right: PUBG/POBG 残敌计数 + 4 个纯图标工具键 + 轻量无线电提示 -->
+    <div class="hud-tr">
+      <div class="hud-tr-row">
+        <div class="alive-box" title="剩余敌人">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M10 2.5c-4 0-7 2.8-7 6.5 0 2.2 1.1 4 2.6 5.1V17h2.2v-1.8h1.1V17h2.2v-1.8h1.1V17h2.2v-2.9c1.5-1.1 2.6-2.9 2.6-5.1 0-3.7-3-6.5-7-6.5zM7.4 10.6a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5.2 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
+          <span id="hud-alive" class="alive-num">0</span>
+        </div>
+        <div class="util-btns">
+          <button id="mute" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8v4h3.5l4.5 3.5V4.5L6.5 8H3z"/><path d="M14 7.2a4.2 4.2 0 0 1 0 5.6"/><path d="M16.2 5a7 7 0 0 1 0 10"/></svg>
+          </button>
+          <button id="btn-help" class="icon-btn" type="button" title="键位 (F1)" aria-label="键位说明">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="10" r="7.5"/><path d="M7.8 7.8a2.3 2.3 0 0 1 4.4.8c0 1.5-2.2 1.8-2.2 3.2"/><circle cx="10" cy="14.5" r="0.8" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button id="btn-retry-top" class="icon-btn" type="button" title="重开 (F2)" aria-label="速通重开">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15.5 10a5.5 5.5 0 1 1-1.6-3.9L16 8"/><path d="M16 4v4h-4"/></svg>
+          </button>
+          <button id="btn-pause" class="icon-btn" type="button" title="暂停 (Esc)" aria-label="暂停">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor"><rect x="5" y="4" width="3.2" height="12"/><rect x="11.8" y="4" width="3.2" height="12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="radio-toast" class="radio-toast hidden"></div>
+    </div>
+
+    <!-- Center Transient Banner -->
+    <div id="banner" class="banner hidden">
+      <div id="banner-main" class="banner-main">区域肃清</div>
+      <div id="banner-sub" class="banner-sub"></div>
+    </div>
+
+    <!-- Compact Icon Pickup Prompt -->
+    <div id="pickup-prompt" class="pickup-prompt hidden"></div>
+
+    <!-- Bottom-Left: 紧凑战争迷雾雷达 + Bingo 图标计数 -->
+    <div class="hud-bl-radar">
+      <canvas id="minimap" width="118" height="118" aria-label="海港雷达"></canvas>
+      <div class="radar-foot">
+        <span class="mini-stat amber" title="连线激能">
+          <svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="4" height="4" rx="0.6"/><rect x="8" y="2.5" width="4" height="4" rx="0.6"/><rect x="13.5" y="2.5" width="4" height="4" rx="0.6"/><rect x="2.5" y="8" width="4" height="4" rx="0.6" opacity="0.45"/><rect x="8" y="8" width="4" height="4" rx="0.6"/><rect x="13.5" y="8" width="4" height="4" rx="0.6" opacity="0.45"/><rect x="2.5" y="13.5" width="4" height="4" rx="0.6" opacity="0.45"/><rect x="8" y="13.5" width="4" height="4" rx="0.6" opacity="0.45"/><rect x="13.5" y="13.5" width="4" height="4" rx="0.6"/></svg>
+          <span id="chip-bingo-num">0</span>
+        </span>
+        <span class="mini-stat gold" title="海港筹码">
+          <svg viewBox="0 0 20 20" width="12" height="12" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="#f5b041" stroke="#fef08a" stroke-width="1.6"/><circle cx="10" cy="10" r="3.6" stroke="#78350f" stroke-width="1.5"/></svg>
+          <span id="hud-chips">20</span>
+        </span>
+        <span id="minimap-meta" class="mini-stat" title="已清房间">✓ 0</span>
+      </div>
+    </div>
+
+    <!-- Bottom-Center: POBG 标志性核心状态区（技能微图标 + 弹药/手雷 + 护甲条 + 血条） -->
+    <div class="hud-bc">
+      <div class="hud-status-row">
+        <div id="chip-roll" class="ico-pip" title="翻滚 (Space)">
+          <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 10a5 5 0 1 1-1.5-3.5L16 9"/><path d="M16 4.5V9h-4.5"/></svg>
+          <div class="pip-meter"><i id="chip-roll-bar"></i></div>
+        </div>
+        <div id="chip-pan" class="ico-pip hidden" title="防弹护板">
+          <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="8.5" cy="9.5" r="5.5" fill="currentColor" fill-opacity="0.22"/><path d="M12.8 13.8L17.5 18" stroke-linecap="round" stroke-width="2.4"/></svg>
+          <div class="pip-meter"><i id="chip-pan-bar"></i></div>
+        </div>
+        <span id="chip-buffs" class="ico-pip buff hidden" title="增益激活"></span>
+        <span id="weapon-name" class="active-wpn-tag">海防手枪</span>
+      </div>
+
+      <div class="hud-ammo-row">
+        <div class="ammo-readout">
+          <span id="hud-ammo-icon" class="ammo-ico"></span>
+          <span id="weapon-ammo" class="weapon-ammo">15 / 75</span>
+        </div>
+        <div class="nade-readout" title="战术副具 (G 投掷 · T 切换)">
+          <span id="hud-gadget-tag" class="gadget-tag">破片雷</span>
+          <span id="hud-nade-count" class="nade-num">2</span>
+          <svg class="nade-ico" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="7.5" y="2" width="5" height="2.4" rx="0.6"/><path d="M12.5 3.2h2.2c1 0 1.8.8 1.8 1.8v2.8h-1.6V5.3c0-.4-.2-.6-.6-.6h-1.8z"/><rect x="5.5" y="5.5" width="9" height="12" rx="4.2"/></svg>
+        </div>
+      </div>
+
+      <div id="armor-row" class="bar-row armor-row zero">
+        <svg class="bar-ico cyan" viewBox="0 0 20 20" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M10 2L3.5 4.8v4.8c0 4.2 2.8 7.6 6.5 8.9 3.7-1.3 6.5-4.7 6.5-8.9V4.8L10 2z"/></svg>
+        <div class="pobg-track armor-track"><div id="armor-fill" class="pobg-fill ar-fill"></div></div>
+        <span id="armor-text" class="bar-num cyan">0</span>
+      </div>
+
+      <div class="bar-row hp-row">
+        <div class="pobg-track hp-track">
+          <div id="hp-lag" class="hp-lag"></div>
+          <div id="hp-fill" class="pobg-fill hp-fill"></div>
+          <span id="hp-text" class="hp-center-num">100</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom-Right: POBG 标志性竖排 5 槽武器剪影堆叠 -->
+    <div id="slots-bar" class="hud-br-weapons" aria-label="武器槽"></div>
+  </div>
+
+  <!-- === POBG 风格极简大厅（左侧清爽垂直布局 + 右侧开阔 3D 黄昏海港） === -->
+  <section id="card" class="lobby-backdrop">
+    <div class="lobby-column">
+      <header class="lobby-brand">
+        <div class="brand-crest" aria-hidden="true">
+          <svg viewBox="0 0 80 80" width="66" height="66">
+            <circle cx="40" cy="40" r="37" fill="#181c24" stroke="#f5b952" stroke-width="3"/>
+            <circle cx="40" cy="40" r="31" fill="none" stroke="rgba(245,185,82,0.35)" stroke-width="1.2" stroke-dasharray="4 3"/>
+            <path d="M40 6v10M40 64v10M6 40h10M64 40h10" stroke="#e5962c" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M40 19c-10.5 0-17 7.2-17 17v9.5c0 2 1.4 3.5 3.4 3.5h27.2c2 0 3.4-1.5 3.4-3.5V36c0-9.8-6.5-17-17-17z" fill="#cbd5e1" stroke="#0d1116" stroke-width="2"/>
+            <rect x="27.5" y="32" width="25" height="9" rx="2.5" fill="#0f172a" stroke="#f5b952" stroke-width="1.6"/>
+            <rect x="30" y="34.2" width="9" height="2.4" rx="1" fill="#7dd3fc" opacity="0.85"/>
+            <path d="M40 50v12m-8-4c2 3.5 5 5 8 5s6-1.5 8-5" fill="none" stroke="#f5b952" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 id="card-title">海港突击</h1>
+          <div class="brand-en">HARBOR ASSAULT</div>
+        </div>
+      </header>
+
+      <!-- 难度三图标卡（新兵 / 标准 / 老兵，无裸数值） -->
+      <div id="diff-picker" class="diff-row" role="radiogroup" aria-label="选择难度">
+        <button type="button" class="diff-btn" data-diff="easy" title="轻松上手">
+          <svg class="diff-svg" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+            <rect width="36" height="36" rx="6" fill="#143326"/>
+            <path d="M18 6L8 10.5v7.5c0 6.2 4.3 11 10 12.8 5.7-1.8 10-6.6 10-12.8v-7.5L18 6z" fill="#34d399" opacity="0.9"/>
+            <path d="M18 12l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6L18 12z" fill="#fef08a"/>
+          </svg>
+          <span>新兵</span>
+        </button>
+        <button type="button" class="diff-btn active" data-diff="normal" title="均衡挑战">
+          <svg class="diff-svg" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+            <rect width="36" height="36" rx="6" fill="#382510"/>
+            <path d="M18 7c-6.5 0-10.5 4.5-10.5 10.8V24h21v-6.2C28.5 11.5 24.5 7 18 7z" fill="#f5b952"/>
+            <rect x="11" y="15.5" width="14" height="5" rx="1.6" fill="#12161d"/>
+            <rect x="12.8" y="17" width="5.2" height="1.8" rx="0.6" fill="#fde68a"/>
+            <path d="M12 26.5h12" stroke="#f5b952" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          <span>标准</span>
+        </button>
+        <button type="button" class="diff-btn" data-diff="hard" title="硬核突击">
+          <svg class="diff-svg" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+            <rect width="36" height="36" rx="6" fill="#3b1216"/>
+            <path d="M18 6c-6 0-10.5 4.2-10.5 9.8 0 3.3 1.7 6 4 7.7V28h3.2v-2.6h1.7V28h3.2v-2.6h1.7V28h3.2v-4.5c2.3-1.7 4-4.4 4-7.7C28.5 10.2 24 6 18 6z" fill="#f87171"/>
+            <circle cx="14.2" cy="16.5" r="2.2" fill="#1a090b"/>
+            <circle cx="21.8" cy="16.5" r="2.2" fill="#1a090b"/>
+            <path d="M11 9l2.5 2.5M25 9l-2.5 2.5" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span>老兵</span>
+        </button>
+      </div>
+
+      <!-- 初始武器三格剪影选择 + 风格定位 -->
+      <div class="weapon-pick-block">
+        <div id="starter-picker" class="starter-row" role="radiogroup" aria-label="选择初始武器"></div>
+        <div id="starter-preview" class="starter-preview">海防手枪 · 精准全能</div>
+      </div>
+
+      <!-- POBG 标志性亮金开始按钮 -->
+      <button id="start" class="start-btn" type="button">
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><polygon points="6,4 16,10 6,16"/></svg>
+        <span>开始</span>
+      </button>
+
+      <!-- 极简底部工具行：3色涂装点 + 折叠种子按钮 + 奖杯纪录 + 4枚勋章图标 -->
+      <div class="lobby-tools">
+        <div id="skin-picker" class="skin-dots" title="士兵涂装">
+          <button type="button" class="skin-btn active" data-skin="navy" title="深海蓝" aria-label="深海蓝"><i class="swatch navy"></i></button>
+          <button type="button" class="skin-btn" data-skin="demolition" title="海港白" aria-label="海港白"><i class="swatch demo"></i></button>
+          <button type="button" class="skin-btn" data-skin="night" title="夜枭绿" aria-label="夜枭绿"><i class="swatch night"></i></button>
+        </div>
+
+        <div class="seed-wrap">
+          <button id="btn-custom-seed" type="button" class="dice-btn" title="自定义航线" aria-label="自定义航线">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="7" cy="6" r="1.6" fill="currentColor"/><circle cx="13" cy="10" r="1.6" fill="currentColor"/><circle cx="9" cy="14" r="1.6" fill="currentColor"/></svg>
+          </button>
+          <div id="seed-popover" class="seed-popover hidden">
+            <span class="seed-hash">#</span>
+            <input id="seed-input" type="text" maxlength="10" value="48291" aria-label="航线编号">
+            <button id="btn-rand-seed" type="button" class="dice-btn" title="随机航线" aria-label="随机航线">
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="14" height="14" rx="2.5"/><circle cx="7" cy="7" r="1.1" fill="currentColor" stroke="none"/><circle cx="13" cy="13" r="1.1" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.1" fill="currentColor" stroke="none"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="record-chip" title="最佳速通纪录">
+          <svg viewBox="0 0 20 20" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M5 3h10v3.5c0 2.7-2 4.8-4.2 5.2v2.1h2.7v2H6.5v-2h2.7v-2.1C7 11.3 5 9.2 5 6.5V3z"/></svg>
+          <span id="best-record">--:--</span>
+        </div>
+
+        <div id="missions-strip" class="missions-icons" aria-label="成就勋章"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- === POBG 风格 4×4 图标化 Bingo 升级界面（带悬停预连线发光） === -->
+  <section id="upgrade-modal" class="overlay-screen hidden">
+    <div class="bingo-shell">
+      <div class="bingo-head">
+        <div class="bingo-title-group">
+          <h2 id="bingo-title">升级</h2>
+          <span id="bingo-kicker" class="bingo-key-hint">按 1 / 2 / 3</span>
+        </div>
+        <div id="bingo-counter" class="bingo-badge"></div>
+      </div>
+
+      <div id="bingo-board-wrap" class="bingo-layout">
+        <div id="bingo-grid" class="bingo-grid"></div>
+        <div id="upgrade-choices" class="upgrade-choices"></div>
+      </div>
+
+      <div id="bonus-choices" class="bonus-choices hidden"></div>
+    </div>
+  </section>
+
+  <!-- === POBG 风格暂停（精简 3 标签：按键图解 / 矩阵 / 设置） === -->
+  <section id="pause-modal" class="overlay-screen hidden">
+    <div class="pause-shell">
+      <div class="pause-top">
+        <h2>暂停</h2>
+        <div class="pause-tabs" role="tablist">
+          <button type="button" class="ptab active" data-ptab="keys">按键</button>
+          <button type="button" class="ptab" data-ptab="build">矩阵</button>
+          <button type="button" class="ptab" data-ptab="settings">设置</button>
+        </div>
+      </div>
+
+      <div id="ptab-keys" class="ptab-pane">
+        <svg viewBox="0 0 380 218" class="help-diagram" role="img" aria-label="键鼠图示">
+          <rect x="6" y="14" width="244" height="142" rx="8" fill="rgba(255,255,255,0.03)" stroke="rgba(232,226,213,0.16)" stroke-width="1.3"/>
+          <g transform="translate(18,26)">
+            <rect x="0" y="0" width="30" height="22" rx="4" fill="rgba(242,169,34,0.18)" stroke="#f2a922" stroke-width="1.2"/>
+            <rect x="35" y="0" width="30" height="22" rx="4" fill="rgba(242,169,34,0.18)" stroke="#f2a922" stroke-width="1.2"/>
+            <rect x="70" y="0" width="30" height="22" rx="4" fill="rgba(242,169,34,0.18)" stroke="#f2a922" stroke-width="1.2"/>
+            <rect x="105" y="0" width="30" height="22" rx="4" fill="rgba(242,169,34,0.18)" stroke="#f2a922" stroke-width="1.2"/>
+            <rect x="140" y="0" width="30" height="22" rx="4" fill="rgba(242,169,34,0.18)" stroke="#f2a922" stroke-width="1.2"/>
+            <text x="15" y="15" text-anchor="middle" fill="#ffd166" font-size="11" font-weight="800">1</text>
+            <text x="50" y="15" text-anchor="middle" fill="#ffd166" font-size="11" font-weight="800">2</text>
+            <text x="85" y="15" text-anchor="middle" fill="#ffd166" font-size="11" font-weight="800">3</text>
+            <text x="120" y="15" text-anchor="middle" fill="#ffd166" font-size="11" font-weight="800">4</text>
+            <text x="155" y="15" text-anchor="middle" fill="#ffd166" font-size="11" font-weight="800">5</text>
+            <text x="184" y="15" fill="#94a3b8" font-size="11" font-weight="700">切枪</text>
+          </g>
+          <g transform="translate(26,58)">
+            <rect x="34" y="0" width="30" height="26" rx="4" fill="rgba(242,169,34,0.26)" stroke="#f2a922" stroke-width="1.4"/>
+            <text x="49" y="17" text-anchor="middle" fill="#fff" font-size="12" font-weight="900">W</text>
+            <rect x="106" y="0" width="30" height="26" rx="4" fill="rgba(86,194,230,0.2)" stroke="#56c2e6" stroke-width="1.4"/>
+            <text x="121" y="17" text-anchor="middle" fill="#7dd3fc" font-size="12" font-weight="900">R</text>
+            <text x="145" y="17" fill="#cbd5e1" font-size="11" font-weight="700">换弹</text>
+          </g>
+          <g transform="translate(26,90)">
+            <rect x="0" y="0" width="30" height="26" rx="4" fill="rgba(242,169,34,0.26)" stroke="#f2a922" stroke-width="1.4"/>
+            <rect x="34" y="0" width="30" height="26" rx="4" fill="rgba(242,169,34,0.26)" stroke="#f2a922" stroke-width="1.4"/>
+            <rect x="68" y="0" width="30" height="26" rx="4" fill="rgba(242,169,34,0.26)" stroke="#f2a922" stroke-width="1.4"/>
+            <text x="15" y="17" text-anchor="middle" fill="#fff" font-size="12" font-weight="900">A</text>
+            <text x="49" y="17" text-anchor="middle" fill="#fff" font-size="12" font-weight="900">S</text>
+            <text x="83" y="17" text-anchor="middle" fill="#fff" font-size="12" font-weight="900">D</text>
+            <rect x="112" y="0" width="30" height="26" rx="4" fill="rgba(52,211,153,0.2)" stroke="#34d399" stroke-width="1.4"/>
+            <text x="127" y="17" text-anchor="middle" fill="#6ee7b7" font-size="12" font-weight="900">F</text>
+            <rect x="148" y="0" width="30" height="26" rx="4" fill="rgba(224,70,70,0.22)" stroke="#e04646" stroke-width="1.4"/>
+            <text x="163" y="17" text-anchor="middle" fill="#fca5a5" font-size="12" font-weight="900">G</text>
+          </g>
+          <g transform="translate(26,124)">
+            <rect x="20" y="0" width="124" height="22" rx="4" fill="rgba(242,169,34,0.2)" stroke="#f2a922" stroke-width="1.4"/>
+            <text x="82" y="15" text-anchor="middle" fill="#fde68a" font-size="11" font-weight="800">SPACE 翻滚</text>
+          </g>
+          <text x="74" y="176" text-anchor="middle" fill="#f2a922" font-size="11" font-weight="700">WASD 移动</text>
+          <text x="152" y="176" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="700">F 拾取</text>
+          <text x="204" y="176" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="700">G 手雷</text>
+          <g transform="translate(278,28)">
+            <rect x="12" y="14" width="66" height="102" rx="33" fill="rgba(255,255,255,0.04)" stroke="rgba(232,226,213,0.32)" stroke-width="1.7"/>
+            <path d="M13 52V46A32 32 0 0 1 44 15v37H13z" fill="rgba(242,169,34,0.34)" stroke="#f2a922" stroke-width="1.4"/>
+            <path d="M46 15A32 32 0 0 1 77 46v6H46V15z" fill="rgba(224,70,70,0.28)" stroke="#e04646" stroke-width="1.4"/>
+            <rect x="41" y="26" width="8" height="17" rx="4" fill="#f2ede3"/>
+            <text x="14" y="6" text-anchor="middle" fill="#ffd166" font-size="11" font-weight="800">左键 射击</text>
+            <text x="76" y="6" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="800">右键 近战</text>
+            <text x="45" y="140" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="700">滚轮切枪 · 移动瞄准</text>
+          </g>
+        </svg>
+      </div>
+
+      <div id="ptab-build" class="ptab-pane hidden">
+        <div id="pause-matrix" class="pause-matrix"></div>
+        <div id="pause-bonuses" class="pause-bonuses"></div>
+      </div>
+
+      <div id="ptab-settings" class="ptab-pane hidden">
+        <label class="opt-row">
+          <span>音量</span>
+          <div class="opt-ctrl">
+            <input id="opt-vol" type="range" min="0" max="100" value="78">
+            <em id="opt-vol-val">78%</em>
+          </div>
+        </label>
+        <label class="opt-row">
+          <span>背景音</span>
+          <input id="opt-bgm" type="checkbox" checked class="opt-switch">
+        </label>
+        <label class="opt-row">
+          <span>音效</span>
+          <input id="opt-sfx" type="checkbox" checked class="opt-switch">
+        </label>
+        <label class="opt-row">
+          <span>震屏</span>
+          <input id="opt-shake" type="checkbox" checked class="opt-switch">
+        </label>
+      </div>
+
+      <div class="pause-actions">
+        <button id="btn-resume" class="start-btn" type="button">继续</button>
+        <button id="btn-pause-retry" class="sec-btn" type="button">重试 <kbd>F2</kbd></button>
+        <button id="btn-pause-menu" class="sec-btn" type="button">菜单</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- === POBG 风格结算界面（关卡进度条 + 凶手标识 + 极简统计 + 升级图标条） === -->
+  <section id="end-modal" class="overlay-screen hidden">
+    <div class="modal-card end-card">
+      <div id="end-kicker" class="end-kicker">VICTORY</div>
+      <h2 id="end-title">海港肃清!</h2>
+      <div id="end-killer" class="end-killer"></div>
+      <div id="end-progress" class="end-progress" aria-label="关卡进度"></div>
+      <div id="end-stats" class="end-stats"></div>
+      <div id="end-perks" class="end-perks"></div>
+      <div id="end-record-badge" class="record-badge hidden">★ 新速通纪录</div>
+      <div class="modal-actions">
+        <button id="btn-end-retry" class="start-btn" type="button">重试 <kbd>F2</kbd></button>
+        <button id="btn-end-zone-retry" class="sec-btn hidden" type="button">重战本区</button>
+        <button id="btn-end-menu" class="sec-btn" type="button">菜单</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="./client.js"></script>
+</body>
+</html>
