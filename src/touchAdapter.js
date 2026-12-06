@@ -19,6 +19,31 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function angleDiff(from, to) {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function stepAngleToward(cur, target, maxStep) {
+  const d = angleDiff(cur, target);
+  if (Math.abs(d) <= maxStep) return target;
+  return cur + Math.sign(d) * maxStep;
+}
+
+/** 将触控/手柄模拟的世界瞄准点投影回屏幕准星坐标，避免移动端准星滞留在底部触控按钮位置 */
+function syncScreenCrosshairFromWorld(game) {
+  if (!game?.camera || !game?.mouseWorld || !game?.mouseScreen) return;
+  const v = game.mouseWorld.clone().project(game.camera);
+  if (Number.isFinite(v.x) && Number.isFinite(v.y) && v.z >= -1 && v.z <= 1) {
+    const w = Math.max(64, window.innerWidth || 1280);
+    const h = Math.max(64, window.innerHeight || 720);
+    game.mouseScreen.x = clamp((v.x * 0.5 + 0.5) * w, 24, w - 24);
+    game.mouseScreen.y = clamp((-v.y * 0.5 + 0.5) * h, 24, h - 24);
+  }
+}
+
 const RELEASE_FIRE_WEAPONS = new Set(['BasicCrossbow', 'M24', 'M79']);
 const GADGET_SHORT_2 = { frag: '破片', smoke: '烟雾', flash: '震撼', molotov: '燃烧' };
 const GADGET_CHAR_1 = { frag: '破', smoke: '烟', flash: '震', molotov: '燃' };
@@ -443,11 +468,33 @@ export function applyTouchControls(GameClass) {
   proto._touchControlsPatched = true;
 
   const origBindUI = proto.bindUI;
+  const origLoadZone = proto.loadZone;
   const origUpdateMouseWorld = proto.updateMouseWorld;
   const origUpdatePlayer = proto.updatePlayer;
   const origDrawCrosshair = proto.drawCrosshair;
   const origSyncVisuals = proto.syncVisuals;
   const origExposeAgentHook = proto.exposeAgentHook;
+
+  // 开局、重开与切换战区时：默认朝向正北推进方向 (Math.PI)，绝不因点击底部开始按钮而朝正下方瞅
+  if (origLoadZone) {
+    proto.loadZone = function loadZone(...args) {
+      const res = origLoadZone.apply(this, args);
+      const ts = this._touchState;
+      if (ts) {
+        ts.aimYaw = Math.PI;
+        ts.right.angle = Math.PI;
+        ts.threatHoldTimer = 0;
+        ts.southBacktrackSec = 0;
+      }
+      this._desktopMouseActiveInPlay = false;
+      if (this.player) {
+        this.player.yaw = Math.PI;
+        this.mouseWorld?.set?.(this.player.x, 0, this.player.z - 7.8);
+        syncScreenCrosshairFromWorld(this);
+      }
+      return res;
+    };
+  }
 
   proto._syncTouchModeClasses = function _syncTouchModeClasses() {
     const prof = this._platformProfile || 'desktop';
@@ -472,17 +519,49 @@ export function applyTouchControls(GameClass) {
 
     const ts = this._touchState || (this._touchState = {
       left: { active: false, pointerId: null, originX: 0, originY: 0, dx: 0, dz: 0, mag: 0, wallPushSec: 0 },
-      right: { active: false, pointerId: null, originX: 0, originY: 0, angle: 0, mag: 0, firing: false, releaseReady: false },
+      right: { active: false, pointerId: null, originX: 0, originY: 0, angle: Math.PI, mag: 0, firing: false, releaseReady: false },
       gadgetDrag: { active: false, pointerId: null, startX: 0, startY: 0, startTime: 0, dragging: false, tx: 0, tz: 0, cancelled: false },
       dodgeHold: { pointerId: null, timer: null, slid: false },
       reloadSwipe: { pointerId: null, startX: 0, startY: 0, swiped: false },
       dedicatedFireDown: false,
       actionCtx: { mode: 'melee', label: '撬棍', css: '' },
+      aimYaw: Math.PI,
+      threatHoldTimer: 0,
+      southBacktrackSec: 0,
+      hasUsedTouchAim: false,
     });
 
-    // 首次触摸自动解锁移动端 Web Audio
-    window.addEventListener('pointerdown', () => {
+    // 首次触摸自动解锁移动端 Web Audio，并区分真实桌面鼠标移动与移动端触控合成事件
+    window.addEventListener('pointerdown', e => {
       this.audio?.unlock?.();
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        this._lastTouchPointerTs = performance.now();
+      }
+    }, { passive: true });
+    window.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        this._lastTouchPointerTs = performance.now();
+        return;
+      }
+      if (
+        e.pointerType === 'mouse' &&
+        this.phase === 'playing' &&
+        (this._platformProfile || 'desktop') === 'desktop' &&
+        performance.now() - (this._lastTouchPointerTs || 0) > 650
+      ) {
+        this._desktopMouseActiveInPlay = true;
+        ts.hasUsedTouchAim = false;
+      }
+    }, { passive: true });
+    window.addEventListener('mousemove', () => {
+      if (
+        this.phase === 'playing' &&
+        (this._platformProfile || 'desktop') === 'desktop' &&
+        performance.now() - (this._lastTouchPointerTs || 0) > 650
+      ) {
+        this._desktopMouseActiveInPlay = true;
+        ts.hasUsedTouchAim = false;
+      }
     }, { passive: true });
 
     document.getElementById('rotate-dismiss-btn')?.addEventListener('click', () => {
@@ -577,13 +656,17 @@ export function applyTouchControls(GameClass) {
       if (this.phase !== 'playing' || ts.right.active) return;
       e.preventDefault();
       rightZone.setPointerCapture?.(e.pointerId);
+      const keepYaw = Number.isFinite(ts.aimYaw) ? ts.aimYaw : (Number.isFinite(this.player?.yaw) ? this.player.yaw : Math.PI);
       ts.right.active = true;
       ts.right.pointerId = e.pointerId;
       ts.right.originX = e.clientX;
       ts.right.originY = e.clientY;
+      ts.right.angle = keepYaw;
       ts.right.mag = 0;
       ts.right.firing = false;
       ts.right.releaseReady = false;
+      ts.hasUsedTouchAim = true;
+      ts.southBacktrackSec = 0;
       if (rightBase) {
         rightBase.style.left = `${e.clientX}px`;
         rightBase.style.top = `${e.clientY}px`;
@@ -605,6 +688,9 @@ export function applyTouchControls(GameClass) {
         const rawAng = Math.atan2(vx, vy);
         const wCfg = this.currentWeaponCfg?.();
         ts.right.angle = computeSoftAimAssist(this, rawAng, (wCfg?.maxRange || 20) + 2);
+        ts.aimYaw = ts.right.angle;
+        ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 2.8);
+        ts.southBacktrackSec = 0;
       }
       const wCfg = this.currentWeaponCfg?.();
       const isReleaseWpn = wCfg && RELEASE_FIRE_WEAPONS.has(wCfg.id);
@@ -615,6 +701,9 @@ export function applyTouchControls(GameClass) {
         ts.right.releaseReady = false;
         ts.right.firing = mag >= 0.55;
       }
+      if (ts.right.firing) {
+        ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 3.2);
+      }
       const cx = d > 1 ? (vx / d) * clamped : 0;
       const cy = d > 1 ? (vy / d) * clamped : 0;
       updateRightVisual(cx, cy);
@@ -622,14 +711,22 @@ export function applyTouchControls(GameClass) {
 
     const endRight = e => {
       if (!ts.right.active || e.pointerId !== ts.right.pointerId) return;
+      const wasFiring = Boolean(ts.right.firing);
       const shouldReleaseShot = ts.right.releaseReady && this.phase === 'playing';
+      const releaseAngle = Number.isFinite(ts.right.angle) ? ts.right.angle : (Number.isFinite(ts.aimYaw) ? ts.aimYaw : Math.PI);
+      ts.aimYaw = releaseAngle;
+      ts.right.angle = releaseAngle;
+      ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, (wasFiring || shouldReleaseShot) ? 3.2 : 2.2);
+      ts.southBacktrackSec = 0;
       ts.right.active = false;
       ts.right.pointerId = null;
       ts.right.mag = 0;
       ts.right.firing = false;
       ts.right.releaseReady = false;
       if (!ts.dedicatedFireDown) this.mouseDownL = false;
-      if (shouldReleaseShot) {
+      if (shouldReleaseShot && this.player) {
+        this.player.yaw = releaseAngle;
+        this.mouseWorld.set(this.player.x + Math.sin(releaseAngle) * 7.8, 0, this.player.z + Math.cos(releaseAngle) * 7.8);
         this.tryFirePlayer?.();
       }
       updateRightVisual(0, 0);
@@ -728,6 +825,10 @@ export function applyTouchControls(GameClass) {
         const ang = Math.atan2(vx, vy);
         g.tx = this.player.x + Math.sin(ang) * throwDist;
         g.tz = this.player.z + Math.cos(ang) * throwDist;
+        ts.aimYaw = ang;
+        ts.right.angle = ang;
+        ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 2.0);
+        ts.hasUsedTouchAim = true;
         this.mouseWorld.set(g.tx, 0, g.tz);
         this.grenadeHolding = true;
         this.grenadeCharge = clamp(d / 75, 0.15, 1.0);
@@ -809,6 +910,8 @@ export function applyTouchControls(GameClass) {
       e.preventDefault(); e.stopPropagation();
       fireBtn.classList.add('pressed');
       ts.dedicatedFireDown = true;
+      ts.hasUsedTouchAim = true;
+      ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 3.2);
       this.mouseDownL = true;
       const wCfg = this.currentWeaponCfg?.();
       if (wCfg && wCfg.actionType !== 'AUTO') this.tryFirePlayer?.();
@@ -825,23 +928,48 @@ export function applyTouchControls(GameClass) {
     this._syncTouchModeClasses();
   };
 
-  // 触控右摇杆 / 手柄右摇杆 / 副具拖拽激活时，保留模拟世界准星不被桌面鼠标射线覆盖
+  // 触控右摇杆 / 手柄右摇杆 / 副具拖拽 / 移动端松手后戒备朝向保留：彻底杜绝松手或开局被底部触控坐标拽往正下方
   proto.updateMouseWorld = function updateMouseWorld() {
     const ts = this._touchState;
     const gp = this._gamepadState;
     const p = this.player;
+    const isTouchProfile = this._platformProfile === 'phone' || this._platformProfile === 'tablet';
+
     if (ts?.gadgetDrag?.active && ts.gadgetDrag.dragging) {
       this.mouseWorld.set(ts.gadgetDrag.tx, 0, ts.gadgetDrag.tz);
       return;
     }
     if (ts?.right?.active && p) {
+      const ang = Number.isFinite(ts.right.angle) ? ts.right.angle : (Number.isFinite(ts.aimYaw) ? ts.aimYaw : Math.PI);
       const dist = 7.8;
-      this.mouseWorld.set(p.x + Math.sin(ts.right.angle) * dist, 0, p.z + Math.cos(ts.right.angle) * dist);
+      this.mouseWorld.set(p.x + Math.sin(ang) * dist, 0, p.z + Math.cos(ang) * dist);
+      syncScreenCrosshairFromWorld(this);
       return;
     }
     if (gp?.aimActive && p) {
       const dist = 7.8;
       this.mouseWorld.set(p.x + Math.sin(gp.aimAngle) * dist, 0, p.z + Math.cos(gp.aimAngle) * dist);
+      if (ts) {
+        ts.aimYaw = gp.aimAngle;
+        ts.right.angle = gp.aimAngle;
+        ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 2.8);
+      }
+      syncScreenCrosshairFromWorld(this);
+      return;
+    }
+    const useRetainedAim = Boolean(
+      p && ts && (
+        isTouchProfile ||
+        ts.hasUsedTouchAim ||
+        gp?.connected ||
+        !this._desktopMouseActiveInPlay
+      )
+    );
+    if (useRetainedAim) {
+      const ang = Number.isFinite(ts.aimYaw) ? ts.aimYaw : Math.PI;
+      const dist = 7.8;
+      this.mouseWorld.set(p.x + Math.sin(ang) * dist, 0, p.z + Math.cos(ang) * dist);
+      syncScreenCrosshairFromWorld(this);
       return;
     }
     return origUpdateMouseWorld.call(this);
@@ -877,6 +1005,60 @@ export function applyTouchControls(GameClass) {
         }
       } else if (!ts.dedicatedFireDown) {
         this.mouseDownL = false;
+      }
+    }
+
+    // 战术戒备朝向保持：射击松手后抽身依然警惕盯防威胁方向，前进推进时平滑保留前方视野
+    const isTouchProfile = this._platformProfile === 'phone' || this._platformProfile === 'tablet';
+    const useRetainedAimMode = Boolean(
+      p && ts && this.phase === 'playing' && (
+        isTouchProfile || ts.hasUsedTouchAim || gp?.connected || !this._desktopMouseActiveInPlay
+      )
+    );
+    if (useRetainedAimMode && !ts.right.active && !gp?.aimActive && !ts.gadgetDrag?.dragging) {
+      const activeRoom = this.layout?.rooms?.[this.activeRoomIndex];
+      const hasRoomThreat = Boolean(
+        activeRoom && (activeRoom.isCombatRoom || activeRoom.isBossRoom) && activeRoom.state === 'LOCKED' &&
+        (this.enemies || []).some(e => e.alive && e.roomIndex === this.activeRoomIndex)
+      );
+
+      if (ts.right.firing || ts.dedicatedFireDown || gp?.firing) {
+        ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 3.2);
+      } else if ((ts.threatHoldTimer || 0) > 0) {
+        const advancingClear = !hasRoomThreat && analogMag > 0.22 && analogZ < -0.35;
+        ts.threatHoldTimer = Math.max(0, ts.threatHoldTimer - dt * (advancingClear ? 6.0 : 1.0));
+      }
+
+      if (analogMag > 0.16 && p.action === 'FREE') {
+        const normLen = Math.hypot(analogX, analogZ) || 1;
+        const mx = analogX / normLen;
+        const mz = analogZ / normLen;
+        const moveAng = Math.atan2(mx, mz);
+        const curAim = Number.isFinite(ts.aimYaw) ? ts.aimYaw : Math.PI;
+        const moveDotAim = mx * Math.sin(curAim) + mz * Math.cos(curAim);
+        const isPullingBack = moveDotAim < -0.20 || mz > 0.35;
+
+        if ((ts.threatHoldTimer || 0) > 0) {
+          // 刚射击/瞄准松手后（含抽身/横移/后退）：坚决保留射击戒备角度，警惕盯防威胁方向
+          ts.southBacktrackSec = 0;
+        } else if (hasRoomThreat && isPullingBack) {
+          // 房内仍有活敌且正在抽身后撤：保持当前警戒朝向，绝不背对敌人往下瞅
+          ts.southBacktrackSec = 0;
+        } else if (mz <= 0.35) {
+          // 往前/向北/侧前方推进：平滑顺着前进方向保留前方视野
+          ts.southBacktrackSec = 0;
+          ts.aimYaw = stepAngleToward(curAim, moveAng, dt * 5.6);
+          ts.right.angle = ts.aimYaw;
+        } else {
+          // 非战斗区持续向南折返（> 0.45s）才缓缓转向，短促微调后退仍保留前方视角
+          ts.southBacktrackSec = (ts.southBacktrackSec || 0) + dt;
+          if (ts.southBacktrackSec >= 0.45) {
+            ts.aimYaw = stepAngleToward(curAim, moveAng, dt * 3.8);
+            ts.right.angle = ts.aimYaw;
+          }
+        }
+      } else {
+        ts.southBacktrackSec = 0;
       }
     }
 
@@ -942,11 +1124,16 @@ export function applyTouchControls(GameClass) {
       p._touchStealthWalk = false;
     }
 
-    // 触控开火但未拉右摇杆时自动面向移动方向或最近锁敌，保证盲操不背射
+    // 触控开火但未拉右摇杆时自动面向保留警戒方向或最近锁敌，保证盲操不背射
     if (ts?.dedicatedFireDown && !ts.right.active && p && this.phase === 'playing') {
-      const assisted = computeSoftAimAssist(this, p.yaw, 18);
+      const baseYaw = Number.isFinite(ts.aimYaw) ? ts.aimYaw : p.yaw;
+      const assisted = computeSoftAimAssist(this, baseYaw, 18);
+      ts.aimYaw = assisted;
+      ts.right.angle = assisted;
+      ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, 3.2);
       p.yaw = assisted;
       this.mouseWorld.set(p.x + Math.sin(assisted) * 7.5, 0, p.z + Math.cos(assisted) * 7.5);
+      syncScreenCrosshairFromWorld(this);
     }
   };
 
@@ -1068,6 +1255,15 @@ export function applyTouchControls(GameClass) {
     const hook = window.__omGame;
     if (!hook) return;
 
+    const baseGetState = hook.getState;
+    if (baseGetState) {
+      hook.getState = () => ({
+        ...baseGetState(),
+        touchAimYaw: Number(((this._touchState?.aimYaw ?? Math.PI)).toFixed(2)),
+        threatHoldTimer: Number(((this._touchState?.threatHoldTimer ?? 0)).toFixed(2)),
+      });
+    }
+
     const baseSendAction = hook.sendAction;
     hook.sendAction = action => {
       const t = action?.type || action?.name;
@@ -1079,14 +1275,23 @@ export function applyTouchControls(GameClass) {
           ts.left.dx = Number(action.dx) || 0;
           ts.left.dz = Number(action.dz) || 0;
           ts.left.mag = clamp(Math.hypot(ts.left.dx, ts.left.dz), 0, 1);
+          if (ts.left.active) ts.hasUsedTouchAim = true;
         } else {
-          ts.right.active = Boolean(action.active !== false);
-          ts.right.angle = Number(action.angle) || 0;
-          ts.right.mag = clamp(Number(action.mag) || 0.7, 0, 1);
-          ts.right.firing = Boolean(action.firing);
-          if (!ts.right.active) this.mouseDownL = false;
+          const isActive = Boolean(action.active !== false);
+          const nextAngle = Number.isFinite(action.angle)
+            ? Number(action.angle)
+            : (Number.isFinite(ts.aimYaw) ? ts.aimYaw : Math.PI);
+          ts.right.active = isActive;
+          ts.right.angle = nextAngle;
+          ts.aimYaw = nextAngle;
+          ts.hasUsedTouchAim = true;
+          ts.right.mag = isActive ? clamp(Number(action.mag) || 0.7, 0, 1) : 0;
+          ts.right.firing = isActive && Boolean(action.firing);
+          ts.threatHoldTimer = Math.max(ts.threatHoldTimer || 0, isActive ? (ts.right.firing ? 3.2 : 2.4) : 3.0);
+          ts.southBacktrackSec = 0;
+          if (!ts.right.active && !ts.dedicatedFireDown) this.mouseDownL = false;
         }
-        return { ok: true };
+        return { ok: true, aimYaw: ts.aimYaw, threatHoldTimer: ts.threatHoldTimer };
       }
       return baseSendAction(action);
     };
@@ -1116,10 +1321,60 @@ export function applyTouchControls(GameClass) {
         const snapped = computeSoftAimAssist(fakeGame, 0, 20);
         const untouched = computeSoftAimAssist(fakeGame, Math.PI * 0.5, 20);
         const aimAssistOk = snapped > 0.03 && snapped < 0.12 && Math.abs(untouched - Math.PI * 0.5) < 1e-6;
+
+        // 专项回归自测：手游默认朝正北 (Math.PI)，且右摇杆松手后保留射击角度，不被底部 mouseScreen 拉回正下方
+        let aimRetainOk = false;
+        const ts = this._touchState;
+        const p = this.player;
+        if (ts && p && this.mouseScreen && this.mouseWorld) {
+          const savedProfile = this._platformProfile;
+          const savedAimYaw = ts.aimYaw;
+          const savedRightAngle = ts.right.angle;
+          const savedRightActive = ts.right.active;
+          const savedHold = ts.threatHoldTimer;
+          const savedHasTouch = ts.hasUsedTouchAim;
+          const savedScreenX = this.mouseScreen.x;
+          const savedScreenY = this.mouseScreen.y;
+          const savedWorldX = this.mouseWorld.x;
+          const savedWorldZ = this.mouseWorld.z;
+          try {
+            this._platformProfile = 'phone';
+            // 模拟手游底部按钮刚被点过，mouseScreen 停留在屏幕最下方
+            this.mouseScreen.x = (window.innerWidth || 1280) * 0.5;
+            this.mouseScreen.y = (window.innerHeight || 720) * 0.94;
+            ts.right.active = false;
+            ts.aimYaw = Math.PI;
+            ts.right.angle = Math.PI;
+            this.updateMouseWorld();
+            const defaultNorthOk = this.mouseWorld.z < p.z - 5.0;
+
+            // 模拟向东北方 (2.35 rad) 射击后松手，mouseScreen 仍在最下方，朝向必须保持 2.35 rad 不跳回正下方
+            ts.aimYaw = 2.35;
+            ts.right.angle = 2.35;
+            ts.right.active = false;
+            ts.threatHoldTimer = 3.0;
+            this.mouseScreen.y = (window.innerHeight || 720) * 0.94;
+            this.updateMouseWorld();
+            const retainedAng = Math.atan2(this.mouseWorld.x - p.x, this.mouseWorld.z - p.z);
+            const retainAfterReleaseOk = Math.abs(angleDiff(retainedAng, 2.35)) < 0.05;
+            aimRetainOk = defaultNorthOk && retainAfterReleaseOk;
+          } finally {
+            this._platformProfile = savedProfile;
+            ts.aimYaw = savedAimYaw;
+            ts.right.angle = savedRightAngle;
+            ts.right.active = savedRightActive;
+            ts.threatHoldTimer = savedHold;
+            ts.hasUsedTouchAim = savedHasTouch;
+            this.mouseScreen.x = savedScreenX;
+            this.mouseScreen.y = savedScreenY;
+            this.mouseWorld.set(savedWorldX, 0, savedWorldZ);
+          }
+        }
         return {
           ...res,
           touch_controls_dom_ready: domOk,
           touch_aim_assist_valid: aimAssistOk,
+          touch_aim_retains_on_release_and_defaults_north: aimRetainOk,
         };
       };
     }
